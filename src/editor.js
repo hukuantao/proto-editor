@@ -412,6 +412,9 @@
   var previewSeq = 0;
   var expectedGuestSession = null, activeGuestSession = null, enforceGuestSession = false;
   var expectedPreviewUrl = '', navigationAway = false, pendingPreviewNavigation = false;
+  // 逆操作只在当前 guest 会话有效，不进入补丁或保存文件。
+  var undoHistoryIds = [], redoHistoryIds = [], historyRequests = Object.create(null), historySequence = 0;
+  var historyBusy = false, pendingHistoryRestore = null, previewLoaded = false, lastGuestView = null;
   var previewStageSeq = 0;
   var previewStageSession = Date.now().toString(36) + Math.random().toString(36).slice(2);
   function previewStageName(filePath) {
@@ -443,8 +446,10 @@
     showSelection(null);
     setStatus('正在查看跳转页面，可点击“返回原预览”继续编辑');
   }
-  function loadPreview() {
+  function loadPreview(restore) {
     if (contextMenu) contextMenu.hide();
+    pendingHistoryRestore = restore || null;
+    previewLoaded = false;
     // 在更换文档的同一调用栈立即废弃旧会话，避免其迟到消息污染新补丁栈。
     var sequence = ++previewSeq;
     var session = previewStageSession + '-' + sequence;
@@ -487,7 +492,29 @@
       runtimeSource + '\n' +
       'if(window.__PE_SET_PATCHES__)window.__PE_SET_PATCHES__(window.__PE_PATCHES__);' +
       'if(window.__PE_REPLAY__)window.__PE_REPLAY__();}';
-    wv.executeJavaScript(code).catch(function () {});
+    return wv.executeJavaScript(code).catch(function () {});
+  }
+  function restorePreviewState() {
+    if (!pendingHistoryRestore || !previewLoaded || !activeGuestSession) return;
+    var saved = pendingHistoryRestore, session = activeGuestSession;
+    pendingHistoryRestore = null;
+    injectRuntime().then(function () {
+      if (session !== activeGuestSession) return;
+      send({ cmd: 'history-restore', state: saved.state });
+      if (saved.message) setStatus(saved.message);
+    });
+  }
+  function historyRequest(command, channel) {
+    if (!activeGuestSession || navigationAway || !wv.send) return Promise.resolve(null);
+    var request = 'history-' + (++historySequence), session = activeGuestSession;
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { delete historyRequests[request]; resolve(null); }, 1200);
+      historyRequests[request] = { channel: channel, session: session, resolve: function (data) {
+        clearTimeout(timer); delete historyRequests[request]; resolve(data);
+      } };
+      command.request = request;
+      try { send(command); } catch (e) { clearTimeout(timer); delete historyRequests[request]; resolve(null); }
+    });
   }
   var patchSyncTimer = null;
   function syncRuntimePatches() {
@@ -514,10 +541,14 @@
     if (!isCurrentPreviewUrl(url)) { if (!pendingPreviewNavigation) markNavigationAway(); return; }
     pendingPreviewNavigation = false;
     navigationAway = false;
+    previewLoaded = true;
     injectRuntime();
     setStatus('已加载：' + (state.path ? state.path.split(/[\\/]/).pop() : '原型'));
+    restorePreviewState();
   });
-  $('btn-return-preview').addEventListener('click', function () { if (state.path) loadPreview(); });
+  $('btn-return-preview').addEventListener('click', function () {
+    if (state.path) loadPreview(lastGuestView ? { state: lastGuestView } : null);
+  });
 
   var documentOperation = 0;
   async function doOpen(recentPath) {
@@ -558,7 +589,9 @@
       if (wp && wp.ok === false) throw new Error(wp.error || '预览文件写入失败');
       if (typeof flushPendingProperties === 'function') await flushPendingProperties();
       if (operation !== documentOperation || state.path !== previousPath || state.revision !== previousRevision || JSON.stringify(state.patches) !== previousPatches) return;
-      if (state.path !== r.path) state.clipboard = [];
+      if (state.path !== r.path) { state.clipboard = []; lastGuestView = null; }
+      var sameDocumentView = state.path === r.path ? await historyRequest({ cmd: 'history-capture' }, 'pe-history-state') : null;
+      if (operation !== documentOperation || state.path !== previousPath || state.revision !== previousRevision || JSON.stringify(state.patches) !== previousPatches) return;
       state.path = r.path;
       restoreGuides(r.path);
       if (layersPanel) layersPanel.restore(r.path);
@@ -568,10 +601,11 @@
       state.savedPatches = JSON.stringify(state.patches);
       state.undo = []; state.redo = [];
       showSelection(null);
+      undoHistoryIds = []; redoHistoryIds = [];
       // direct 表示预览文件写不进去（目录受保护/被安全软件拦截），改为直接显示原文件。
       previewPath = (wp && wp.file) || (wp && wp.target) || r.path;
       resetPan();   // 换原型时画布回到原位，避免沿用上一个文件的平移偏移
-      loadPreview();
+      loadPreview(sameDocumentView ? { state: sameDocumentView.state } : (state.path === previousPath && lastGuestView ? { state: lastGuestView } : null));
       refreshCounts();
       var note = '';
       if (wp && wp.direct) note = '（预览文件无法写入，已直接加载原文件）';
@@ -618,15 +652,18 @@
       if (wp && wp.ok === false) throw new Error(wp.error || '预览文件写入失败');
       if (typeof flushPendingProperties === 'function') await flushPendingProperties();
       if (operation !== documentOperation || state.path !== sourcePath || state.revision !== expectedRevision || JSON.stringify(state.patches) !== expectedPatches) throw new Error('刷新期间发生了新的编辑，已保留当前内容，请重试');
+      var viewState = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
+      if (operation !== documentOperation || state.path !== sourcePath || state.revision !== expectedRevision || JSON.stringify(state.patches) !== expectedPatches) throw new Error('刷新期间发生了新的编辑，已保留当前内容，请重试');
       state.clean = r.clean;
       state.patches = Array.isArray(r.patches) ? r.patches : [];
       state.savedPatches = JSON.stringify(state.patches);
       state.revision = r.revision || '';
       state.undo = []; state.redo = [];
       previewPath = (wp && wp.file) || (wp && wp.target) || sourcePath;
+      undoHistoryIds = []; redoHistoryIds = [];
       showSelection(null);
       resetPan();
-      loadPreview();
+      loadPreview(viewState ? { state: viewState.state } : (lastGuestView ? { state: lastGuestView } : null));
       refreshCounts();
       setStatus('已刷新：' + sourcePath.split(/[\\/]/).pop());
     } catch (e) { setStatus('刷新失败：' + ((e && e.message) || e)); }
@@ -678,6 +715,15 @@
         wv.style.pointerEvents = '';
       } else if (activeGuestSession !== guestSession) return;
     }
+    if (ch === 'pe-history-result' || ch === 'pe-history-state') {
+      var pending = d && historyRequests[d.request];
+      if (pending && pending.channel === ch && pending.session === activeGuestSession) pending.resolve(d);
+      return;
+    }
+    if (ch === 'pe-history-view') {
+      if (d && d.state) lastGuestView = d.state;
+      return;
+    }
     if (ch === 'pe-patch') {
       // 超时或旧文档迟到的回执不再写入当前补丁栈。
       if (d.liveRequest && !livePending[d.liveRequest + ':resolve']) return;
@@ -697,14 +743,17 @@
       delete d.liveRequest; delete d.liveGroup;
       if (sameGroup) {
         if (d.type === 'style') d.css = Object.assign({}, previous.css, d.css);
+        if (undoHistoryIds.length) undoHistoryIds[undoHistoryIds.length - 1].push(d.id);
         state.patches[state.patches.length - 1] = d;
       } else {
         state.undo.push(JSON.parse(JSON.stringify(state.patches)));
         state.patches.push(d);
+        undoHistoryIds.push([d.id]);
       }
       lastLiveGroup = group || null;
       state.redo = [];
       refreshCounts();
+      redoHistoryIds = [];
       syncRuntimePatches();
       if (liveRequest && livePending[liveRequest + ':resolve']) livePending[liveRequest + ':resolve'](true);
     } else if (ch === 'pe-live-failed') {
@@ -741,7 +790,7 @@
         $('btn-cancel-place').hidden = true;
       }
     } else if (ch === 'pe-log') {
-      if (d === 'inject-ready') { injectRuntime(); applyModeToWebview(); if (state.clipboard.length) send({ cmd: 'clipboard-set', items: state.clipboard }); }
+      if (d === 'inject-ready') { injectRuntime(); applyModeToWebview(); if (state.clipboard.length) send({ cmd: 'clipboard-set', items: state.clipboard }); restorePreviewState(); }
     } else if (ch === 'pe-zoom') {
       // Ctrl + 滚轮由注入层转发；方向只认 in/out，避免误触发其他缩放。
       if (d === 'in') zoomIn();
@@ -945,33 +994,64 @@
     });
   });
 
-  // ---------- 撤销 / 重做（重载预览并重放补丁） ----------
-  function replayFrom(snapshot) {
+  // ---------- 撤销 / 重做 ----------
+  async function replayFrom(snapshot) {
+    var path = state.path, current = JSON.stringify(state.patches), session = activeGuestSession;
+    var view = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
+    if (state.path !== path || activeGuestSession !== session || JSON.stringify(state.patches) !== current) return;
     state.undo.push(JSON.parse(JSON.stringify(state.patches)));
     state.redo = [];
+    undoHistoryIds.push([]);
     state.patches = snapshot;
-    loadPreview();
+    redoHistoryIds = [];
+    loadPreview(view ? { state: view.state } : (lastGuestView ? { state: lastGuestView } : null));
     refreshCounts();
   }
-  async function doUndo() {
-    try { await flushPendingProperties(); } catch (e) { setStatus(e.message); return; }
-    if (!state.undo.length) return;
-    var prev = state.undo.pop();
-    state.redo.push(JSON.parse(JSON.stringify(state.patches)));
-    state.patches = prev;
-    loadPreview();
-    refreshCounts();
-  }
-  async function doRedo() {
-    try { await flushPendingProperties(); } catch (e) { setStatus(e.message); return; }
-    if (!state.redo.length) return;
-    var next = state.redo.pop();
-    state.undo.push(JSON.parse(JSON.stringify(state.patches)));
-    state.patches = next;
-    loadPreview();
-    refreshCounts();
+  async function applyHistory(direction) {
+    if (historyBusy) return;
+    historyBusy = true;
+    try {
+      await flushPendingProperties();
+      var from = direction === 'undo' ? state.undo : state.redo;
+      var to = direction === 'undo' ? state.redo : state.undo;
+      var fromIds = direction === 'undo' ? undoHistoryIds : redoHistoryIds;
+      var toIds = direction === 'undo' ? redoHistoryIds : undoHistoryIds;
+      if (!from.length) return;
+      var current = JSON.stringify(state.patches), path = state.path, session = activeGuestSession;
+      var ids = fromIds[fromIds.length - 1] || [];
+      var result = ids.length && ids.every(Boolean) ? await historyRequest({ cmd: 'history-apply', direction: direction, ids: ids }, 'pe-history-result') : null;
+      if (state.path !== path || activeGuestSession !== session || JSON.stringify(state.patches) !== current) {
+        // 若 guest 已回滚但宿主收到了新补丁，重载当前栈以消除两边的分歧。
+        if (result && result.ok && state.path === path && activeGuestSession === session) {
+          var changedView = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
+          if (state.path === path && activeGuestSession === session) loadPreview({ state: changedView ? changedView.state : lastGuestView, message: '编辑期间历史发生变化，已重载以恢复当前修改' });
+        }
+        setStatus('撤销或重做期间原型发生变化，请重试'); return;
+      }
+      var view = result && result.ok ? null : await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
+      if (state.path !== path || activeGuestSession !== session || JSON.stringify(state.patches) !== current) {
+        setStatus('撤销或重做期间原型发生变化，请重试'); return;
+      }
+      var next = from.pop();
+      to.push(JSON.parse(current));
+      fromIds.pop(); toIds.push(ids);
+      state.patches = next;
+      lastLiveGroup = null;
+      if (result && result.ok) {
+        syncRuntimePatches();
+        setStatus(direction === 'undo' ? '已撤销' : '已重做');
+      } else {
+        var message = '目标已变化或缺少会话记录，已重载预览以' + (direction === 'undo' ? '撤销' : '重做');
+        loadPreview({ state: view ? view.state : lastGuestView, message: message });
+        setStatus(message);
+      }
+      refreshCounts();
+    } catch (e) { setStatus(e.message); }
+    finally { historyBusy = false; }
   }
   $('btn-undo').addEventListener('click', doUndo);
+  function doUndo() { return applyHistory('undo'); }
+  function doRedo() { return applyHistory('redo'); }
   $('btn-redo').addEventListener('click', doRedo);
 
   // ---------- 缩放 / 平移 ----------
@@ -1023,7 +1103,7 @@
     }
     // 非平移模式结束拖拽但保留当前位移。
     if (!panOn) { panDrag = null; panLayer.classList.remove('dragging'); }
-    if (returnFromNavigation && state.path) loadPreview();
+    if (returnFromNavigation && state.path) loadPreview(lastGuestView ? { state: lastGuestView } : null);
   }
   $('btn-mode-edit').addEventListener('click', function () { setMode('edit'); });
   $('btn-mode-pan').addEventListener('click', function () { setMode('pan'); });
@@ -1076,7 +1156,9 @@
       var snapshot = JSON.parse(JSON.stringify(state.patches));
       var sourcePath = state.path, sourceRevision = state.revision;
       if (!await confirmPatchTargets(snapshot, sourcePath, sourceRevision)) return false;
-      var r = await api.saveFile({ path: sourcePath, patches: snapshot, clean: state.clean, revision: sourceRevision });
+      // 压缩仅作用于磁盘快照，编辑会话与撤销历史继续使用原始补丁。
+      var persisted = window.PEPatchCompression ? window.PEPatchCompression.compress(snapshot, document) : snapshot;
+      var r = await api.saveFile({ path: sourcePath, patches: persisted, clean: state.clean, revision: sourceRevision });
       if (state.path !== sourcePath || state.revision !== sourceRevision) return false;
       if (r && r.ok && r.relocated) {
         // 原位置整体不可写（360 数据保护目录 / 只读盘），已改存到编辑器下的 exports 目录，
@@ -1127,7 +1209,8 @@
       var snapshot = JSON.parse(JSON.stringify(state.patches));
       var sourcePath = state.path, sourceRevision = state.revision;
       if (!await confirmPatchTargets(snapshot, sourcePath, sourceRevision)) return false;
-      var sa = await api.saveFileAs({ path: sourcePath, patches: snapshot, clean: state.clean, revision: sourceRevision });
+      var persisted = window.PEPatchCompression ? window.PEPatchCompression.compress(snapshot, document) : snapshot;
+      var sa = await api.saveFileAs({ path: sourcePath, patches: persisted, clean: state.clean, revision: sourceRevision });
       if (state.path !== sourcePath || state.revision !== sourceRevision) return false;
       if (!sa) { setStatus('已取消另存为'); return false; }
       if (sa.ok) {

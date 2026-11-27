@@ -198,7 +198,206 @@
     return '<' + el.tagName.toLowerCase() + (c ? '.' + c : '') + '>' + (t ? ' “' + t + '”' : '');
   }
 
+  // 撤销数据只保留在当前 webview 会话中，不随补丁发送或保存。
+  var historyRecords = Object.create(null), historyObserver = null, historyMutations = [], historyForeignMutations = [], historyExtras = new WeakMap();
+  function beginHistory() {
+    if (historyObserver) historyObserver.disconnect();
+    historyMutations = [];
+    historyForeignMutations = [];
+    historyExtras = new WeakMap();
+    // 未在编辑动作同步执行期间收集到的变更可能来自原型自身脚本。
+    historyObserver = new MutationObserver(function (records) { historyForeignMutations.push.apply(historyForeignMutations, records); });
+    historyObserver.observe(document.body, { subtree: true, attributes: true, attributeOldValue: true,
+      characterData: true, characterDataOldValue: true, childList: true });
+    var observer = historyObserver;
+    setTimeout(function () {
+      // 无补丁产生的取消操作不应长时间监听原型页面。
+      if (historyObserver === observer && !drag && !(copyPress && copyPress.dragging)) {
+        observer.disconnect(); historyObserver = null; historyMutations = []; historyForeignMutations = [];
+      }
+    }, 0);
+  }
+  function oldAttribute(node, name, records) {
+    for (var i = 0; i < records.length; i++) {
+      if (records[i].type === 'attributes' && records[i].target === node && records[i].attributeName === name) return records[i].oldValue;
+    }
+    return node.getAttribute(name);
+  }
+  function styleValues(css, properties) {
+    var probe = document.createElement('div');
+    if (css != null) probe.setAttribute('style', css);
+    var out = {};
+    properties.forEach(function (name) { out[name] = { value: probe.style.getPropertyValue(name), priority: probe.style.getPropertyPriority(name) }; });
+    return out;
+  }
+  function priorChildren(parent, records) {
+    var children = Array.prototype.slice.call(parent.childNodes);
+    for (var i = records.length - 1; i >= 0; i--) {
+      var record = records[i];
+      if (record.type !== 'childList' || record.target !== parent) continue;
+      Array.prototype.forEach.call(record.addedNodes, function (node) {
+        var index = children.indexOf(node); if (index >= 0) children.splice(index, 1);
+      });
+      var index = record.nextSibling ? children.indexOf(record.nextSibling) : children.length;
+      if (index < 0) return null;
+      children.splice.apply(children, [index, 0].concat(Array.prototype.slice.call(record.removedNodes)));
+    }
+    return children;
+  }
+  function captureHistory(patch) {
+    if (!historyObserver || !patch.id) return;
+    historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
+    historyObserver.disconnect(); historyObserver = null;
+    var entries = [], ok = true;
+    function capture(p) {
+      if (!p || !ok) { ok = false; return; }
+      if (p.type === 'batch') { if (!Array.isArray(p.patches)) { ok = false; return; } p.patches.forEach(capture); return; }
+      var node;
+      try { node = document.querySelector(p.type === 'insert' || p.type === 'reorder' || p.type === 'reorder-edge' ? p.parentSelector : p.selector); }
+      catch (e) { ok = false; return; }
+      if (!node) { ok = false; return; }
+      if (historyForeignMutations.some(function (record) { return record.target === node || node.contains(record.target); })) { ok = false; return; }
+      if (p.type === 'style' || p.type === 'delete') {
+        var properties = p.type === 'delete' ? ['display'] : Object.keys(p.css || {});
+        if (!properties.length) { ok = false; return; }
+        var beforeStyle = oldAttribute(node, 'style', historyMutations), afterStyle = node.getAttribute('style');
+        entries.push({ type: 'style', node: node, selector: p.selector, properties: properties,
+          before: styleValues(beforeStyle, properties), after: styleValues(afterStyle, properties),
+          beforeStyle: beforeStyle, afterStyle: afterStyle });
+      } else if (p.type === 'attr' || p.type === 'interaction') {
+        var name = p.type === 'interaction' ? 'data-pe-interaction' : p.name;
+        entries.push({ type: 'attr', node: node, selector: p.selector, name: name,
+          before: oldAttribute(node, name, historyMutations), after: node.getAttribute(name),
+          beforeChecked: name === 'checked' ? historyExtras.get(node) : undefined,
+          afterChecked: name === 'checked' ? node.checked : undefined });
+        if (name === 'checked' && typeof historyExtras.get(node) !== 'boolean') ok = false;
+      } else if (p.type === 'text' || p.type === 'options' || p.type === 'insert' || p.type === 'reorder' || p.type === 'reorder-edge') {
+        var before = priorChildren(node, historyMutations);
+        if (!before) { ok = false; return; }
+        var after = Array.prototype.slice.call(node.childNodes), texts = [];
+        if (p.type === 'text') {
+          before.concat(after).forEach(function (child) {
+            if (child.nodeType !== 3 || texts.some(function (item) { return item.node === child; })) return;
+            var old = child.nodeValue;
+            for (var i = 0; i < historyMutations.length; i++) if (historyMutations[i].type === 'characterData' && historyMutations[i].target === child) { old = historyMutations[i].oldValue; break; }
+            texts.push({ node: child, before: old, after: child.nodeValue });
+          });
+        }
+        if (!entries.some(function (entry) { return entry.type === 'children' && entry.node === node; })) {
+          entries.push({ type: 'children', node: node, selector: p.type === 'text' || p.type === 'options' ? p.selector : p.parentSelector,
+            before: before, after: after, texts: texts,
+            beforeSelected: p.type === 'options' ? historyExtras.get(node) : undefined,
+            afterSelected: p.type === 'options' ? Array.prototype.map.call(node.options, function (option) { return option.selected; }) : undefined });
+          if (p.type === 'options' && !Array.isArray(historyExtras.get(node))) ok = false;
+        }
+      } else ok = false;
+    }
+    capture(patch);
+    if (ok && entries.length) historyRecords[patch.id] = entries;
+    historyMutations = [];
+  }
+  function historyNodeValid(entry) {
+    try { return document.querySelector(entry.selector) === entry.node && document.body.contains(entry.node); } catch (e) { return false; }
+  }
+  function setHistoryEntry(entry, side) {
+    if (entry.type === 'style') {
+      var current = entry.node.getAttribute('style'), opposite = side === 'before' ? 'after' : 'before';
+      if (current === entry[opposite + 'Style']) {
+        // 完整恢复声明顺序，以及 style 属性缺失和为空的区别。
+        if (current !== entry[side + 'Style']) {
+          if (entry[side + 'Style'] == null) entry.node.removeAttribute('style');
+          else entry.node.setAttribute('style', entry[side + 'Style']);
+        }
+      } else {
+        // 原型脚本可能改了其他内联样式，只还原本次补丁涉及的属性。
+        entry.properties.forEach(function (key) {
+          var value = entry[side][key];
+          if (value.value) entry.node.style.setProperty(key, value.value, value.priority);
+          else entry.node.style.removeProperty(key);
+        });
+      }
+    } else if (entry.type === 'attr') {
+      if (entry[side] == null) entry.node.removeAttribute(entry.name); else entry.node.setAttribute(entry.name, entry[side]);
+      if (entry.name === 'checked' && 'checked' in entry.node) entry.node.checked = entry[side + 'Checked'];
+    } else {
+      // 文字编辑通常只改文本节点，保持已有子元件附着以保留焦点和交互状态。
+      var wanted = entry[side];
+      Array.prototype.slice.call(entry.node.childNodes).forEach(function (node) {
+        if (wanted.indexOf(node) < 0) entry.node.removeChild(node);
+      });
+      var next = null;
+      for (var i = wanted.length - 1; i >= 0; i--) {
+        var child = wanted[i];
+        if (child.parentNode !== entry.node || child.nextSibling !== next) entry.node.insertBefore(child, next);
+        next = child;
+      }
+      entry.texts.forEach(function (text) { text.node.nodeValue = text[side]; });
+      if (entry[side + 'Selected']) entry[side + 'Selected'].forEach(function (selected, i) { entry.node.options[i].selected = selected; });
+    }
+  }
+  function applyHistory(cmd) {
+    var ids = Array.isArray(cmd.ids) ? cmd.ids.slice() : [];
+    if (cmd.direction !== 'undo' && cmd.direction !== 'redo') return false;
+    if (cmd.direction === 'undo') ids.reverse();
+    if (!ids.length || ids.some(function (id) { return !historyRecords[id]; })) return false;
+    var from = cmd.direction === 'undo' ? 'after' : 'before';
+    var to = cmd.direction === 'undo' ? 'before' : 'after';
+    var applied = [], operations = [], virtual = new WeakMap(), virtualText = new WeakMap();
+    function simulated(entry) {
+      var node = entry.node, state = virtual.get(node);
+      if (!state) { state = { styles: Object.create(null), attrs: Object.create(null) }; virtual.set(node, state); }
+      if (!historyNodeValid(entry)) return false;
+      if (entry.type === 'style') return entry.properties.every(function (key) {
+        var current = state.styles[key] || { value: node.style.getPropertyValue(key), priority: node.style.getPropertyPriority(key) };
+        if (current.value !== entry[from][key].value || current.priority !== entry[from][key].priority) return false;
+        state.styles[key] = entry[to][key]; return true;
+      });
+      if (entry.type === 'attr') {
+        var current = Object.prototype.hasOwnProperty.call(state.attrs, entry.name) ? state.attrs[entry.name] : node.getAttribute(entry.name);
+        if (current !== entry[from]) return false;
+        if (entry.name === 'checked') {
+          var checked = Object.prototype.hasOwnProperty.call(state, 'checked') ? state.checked : node.checked;
+          if (checked !== entry[from + 'Checked']) return false;
+          state.checked = entry[to + 'Checked'];
+        }
+        state.attrs[entry.name] = entry[to]; return true;
+      }
+      var children = state.children || Array.prototype.slice.call(node.childNodes);
+      if (children.length !== entry[from].length || !entry[from].every(function (child, i) { return children[i] === child; })) return false;
+      if (!entry.texts.every(function (text) { return (virtualText.has(text.node) ? virtualText.get(text.node) : text.node.nodeValue) === text[from]; })) return false;
+      if (entry[from + 'Selected']) {
+        var selected = state.selected || Array.prototype.map.call(node.options, function (option) { return option.selected; });
+        if (!entry[from + 'Selected'].every(function (value, i) { return selected[i] === value; })) return false;
+        state.selected = entry[to + 'Selected'];
+      }
+      state.children = entry[to];
+      entry.texts.forEach(function (text) { virtualText.set(text.node, text[to]); });
+      return true;
+    }
+    // 先模拟整步全部前置条件，避免 batch 中途失败造成可见的部分变更。
+    for (var i = 0; i < ids.length; i++) {
+      var entries = historyRecords[ids[i]].slice();
+      if (cmd.direction === 'undo') entries.reverse();
+      for (var j = 0; j < entries.length; j++) {
+        if (!simulated(entries[j])) return false;
+        operations.push(entries[j]);
+      }
+    }
+    try {
+      operations.forEach(function (entry) { setHistoryEntry(entry, to); applied.push(entry); });
+      if (selected && !document.body.contains(selected)) select(null);
+      else if (selected) select(selected, true);
+      else refreshOverlay();
+      return true;
+    } catch (e) {
+      applied.reverse().forEach(function (entry) { setHistoryEntry(entry, from); });
+      return false;
+    }
+  }
+  var nudgeGroup = '', nudgeTime = 0, nudgeKey = '';
   function emit(patch) {
+    if (patch.liveGroup !== nudgeGroup) { nudgeGroup = ''; nudgeTime = 0; nudgeKey = ''; }
+    captureHistory(patch);
     ipcRenderer.sendToHost('pe-patch', patch, guestSession);
   }
   function emitSelection(info) {
@@ -349,6 +548,7 @@
 
   function select(el, keepMulti) {
     if (editing) return;
+    if (selected !== el) { nudgeGroup = ''; nudgeTime = 0; nudgeKey = ''; }
     if (selected && selected !== el) selected.classList.remove('pe-hover');
     if (!keepMulti) {
       selectedItems.forEach(function (item) { item.classList.remove('pe-multi-selected'); });
@@ -397,6 +597,7 @@
       emitSelection(null);
     }
     scheduleLayers();
+    scheduleHistoryView();
   }
 
   function selectLayerItems(items) {
@@ -404,6 +605,7 @@
       return item && item !== document.body && document.body.contains(item) && !isLayerLocked(item) && !isLayerHidden(item) && items.indexOf(item) === index && !items.some(function (other) { return other && other !== item && (other.contains(item) || item.contains(other)); });
     });
     if (!valid || interactMode) return false;
+    nudgeGroup = ''; nudgeTime = 0; nudgeKey = '';
     selectedItems.forEach(function (item) { item.classList.remove('pe-multi-selected'); });
     selectedItems = items;
     select(items[items.length - 1], true);
@@ -414,6 +616,7 @@
   function toggleMulti(el) {
     if (!el || el === document.body || el === document.documentElement) return;
     if ((typeof isLayerLocked === 'function' && isLayerLocked(el)) || (typeof isLayerHidden === 'function' && isLayerHidden(el))) return;
+    nudgeGroup = ''; nudgeTime = 0; nudgeKey = '';
     var index = selectedItems.indexOf(el);
     if (index >= 0) {
       selectedItems.splice(index, 1);
@@ -433,6 +636,7 @@
     return { x: matrix.a * dx + matrix.c * dy, y: matrix.b * dx + matrix.d * dy };
   }
   function alignSelected(direction) {
+    beginHistory();
     var items = selectedItems.filter(function (item) { return document.body.contains(item); });
     if (items.length !== selectedItems.length) {
       selectedItems.forEach(function (item) { if (items.indexOf(item) < 0) item.classList.remove('pe-multi-selected'); });
@@ -486,6 +690,7 @@
 
   // ---------- 多选尺寸与等距分布 ----------
   function layoutSelected(operation) {
+    beginHistory();
     var items = selectedItems.filter(function (item) { return document.body.contains(item); });
     if (items.length !== selectedItems.length) {
       ipcRenderer.sendToHost('pe-status', '部分选中元件已失效，请重新选择后再操作', guestSession);
@@ -584,6 +789,7 @@
   }
   function commitEditBox() {
     if (!selected || !editbox) return;
+    beginHistory();
     var val = editbox.querySelector('textarea').value;
     setDirectText(selected, val);
     emit({ id: uid(), type: 'text', selector: makeSelector(selected), value: val, hint: hint(selected) });
@@ -834,6 +1040,7 @@
       return document.body.contains(item) && !(typeof isLayerLocked === 'function' && isLayerLocked(item)) && !(typeof isLayerHidden === 'function' && isLayerHidden(item));
     });
     if (!items.length || items.length !== selectedItems.length) return;
+    beginHistory();
     e.preventDefault(); e.stopPropagation();
     var r = selected.getBoundingClientRect();
     var group = items.map(function (item) {
@@ -863,6 +1070,7 @@
     };
     document.addEventListener('mousemove', onDragMove, true);
     document.addEventListener('mouseup', onDragEnd, true);
+    if (historyObserver) historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
   }
   function onDragMove(e) {
     if (!drag) return;
@@ -892,6 +1100,8 @@
     }
     refreshOverlay();
     notifyPosition();
+    // 消费本次同步预览的变更，后续异步记录视为原型脚本改动。
+    if (historyObserver) historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
   }
   function onDragEnd(e) {
     if (!drag) return;
@@ -955,6 +1165,7 @@
   function duplicateSelected(el) {
     var parent = el.parentElement;
     if (!parent || !document.body.contains(el)) return null;
+    beginHistory();
     var clone = el.cloneNode(true);
     clone.classList.remove('pe-multi-selected');
     var id = uid();
@@ -1026,6 +1237,7 @@
       if (Math.abs(dx) + Math.abs(dy) > COPY_MOVE_TOLERANCE) cancelCopyPress();
       return;
     }
+    if (!historyObserver) beginHistory();
     e.preventDefault();
     e.stopPropagation();
     copyPress.dx = dx;
@@ -1034,6 +1246,7 @@
     setTranslate(copyPress.clone, movedTranslate(copyPress, dx, dy), copyPress.important);
     refreshOverlay();
     notifyPosition();
+    if (historyObserver) historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
   }
 
   // Ctrl + 滚轮：交给宿主缩放整个画布，避免原型页面自身滚动。
@@ -1050,6 +1263,7 @@
     if (!selected) return;
     var items = editableSelection();
     if (!items.length || items.length !== selectedItems.length) return;
+    beginHistory();
     var patches = items.map(function (el) { return { type: 'delete', selector: makeSelector(el), hint: hint(el) }; });
     items.forEach(function (el) { el.style.setProperty('display', 'none', 'important'); });
     if (patches.length === 1) emit(Object.assign({ id: uid() }, patches[0]));
@@ -1065,6 +1279,7 @@
   function nudgeSelection(dx, dy) {
     var items = editableSelection();
     if (!items.length || items.length !== selectedItems.length) return;
+    beginHistory();
     var changes = items.map(function (el) {
       var matrix = viewportToParentMatrix(el);
       if (!matrix.valid) return null;
@@ -1076,7 +1291,12 @@
     }
     changes.forEach(function (item) { setTranslate(item.el, item.translate, item.important); });
     var patches = changes.map(function (item) { return translatePatch(item.selector, item.translate, item.important); });
-    emit(patches.length === 1 ? Object.assign({ id: uid(), hint: '微调元件' }, patches[0]) : { id: uid(), type: 'batch', patches: patches, hint: '微调多个元件' });
+    var key = items.map(makeSelector).join('\n'), now = Date.now();
+    if (!nudgeGroup || nudgeKey !== key || now - nudgeTime >= 500) nudgeGroup = 'nudge-' + uid();
+    nudgeKey = key; nudgeTime = now;
+    var patch = patches.length === 1 ? Object.assign({ id: uid(), hint: '微调元件' }, patches[0]) : { id: uid(), type: 'batch', patches: patches, hint: '微调多个元件' };
+    patch.liveGroup = nudgeGroup;
+    emit(patch);
     refreshOverlay();
     notifyPosition();
   }
@@ -1130,6 +1350,7 @@
   }
   function pasteSelection() {
     if (!copiedElements.length) return;
+    beginHistory();
     var entries = copiedElements.map(function (entry) {
       var parent;
       try { parent = document.querySelector(entry.parentSelector); } catch (e) { return null; }
@@ -1184,6 +1405,7 @@
   function reorderEdge(edge) {
     var items = editableSelection();
     if (!items.length || items.length !== selectedItems.length) return;
+    beginHistory();
     var parents = [];
     items.forEach(function (item) { if (parents.indexOf(item.parentElement) < 0) parents.push(item.parentElement); });
     var patches = [];
@@ -1268,6 +1490,7 @@
     var i = kids.indexOf(el);
     var j = i + (dir < 0 ? -1 : 1);
     if (i < 0 || j < 0 || j >= kids.length) return;
+    beginHistory();
     if (dir < 0) p.insertBefore(el, kids[j]);
     else p.insertBefore(el, kids[j + 1] || null);
     var order = Array.prototype.slice.call(p.children).map(function (c) { return kids.indexOf(c); });
@@ -1276,6 +1499,7 @@
   }
   function placeAt(el) {
     if (!placing || !el) return;
+    beginHistory();
     var parent = el;
     var wrap = document.createElement('div');
     wrap.innerHTML = placing.html;
@@ -1424,6 +1648,7 @@
   function onComponentDrop(e) {
     if (!componentDrag || interactMode || panMode || editing || !e.dataTransfer) return;
     if (e.dataTransfer.getData('text/plain') !== 'PE_COMPONENT:' + componentDrag.token) return;
+    beginHistory();
     e.preventDefault(); e.stopPropagation();
     var component = componentDrag;
     componentDrag = null;
@@ -1592,11 +1817,65 @@
 
   // 同一控件的连续多选样式修改需要累积，才能合并成一次可重放的撤销记录。
   var multiStyleGroups = Object.create(null);
+  var historyViewTimer = null;
+  function scheduleHistoryView() {
+    if (historyViewTimer) clearTimeout(historyViewTimer);
+    historyViewTimer = setTimeout(function () {
+      historyViewTimer = null;
+      ipcRenderer.sendToHost('pe-history-view', { state: captureViewState() }, guestSession);
+    }, 80);
+  }
+  function captureViewState() {
+    var scroll = [];
+    Array.prototype.forEach.call(document.querySelectorAll('body *'), function (node) {
+      if (!node.scrollLeft && !node.scrollTop) return;
+      var selector = makeSelector(node);
+      try {
+        if (selector && document.querySelectorAll(selector).length === 1) scroll.push({ selector: selector, left: node.scrollLeft, top: node.scrollTop });
+      } catch (e) { /* 无法安全识别的容器不保存。 */ }
+    });
+    var selectors = [];
+    selectedItems.forEach(function (item, index) {
+      if (document.body.contains(item)) { selectors.push(makeSelector(item)); return; }
+      // 重绘替换了节点时，仅恢复原选区中可唯一识别的稳定锚点。
+      var anchor = selectionAnchors[index];
+      if (!anchor || !anchor.stable) return;
+      try {
+        var matches = document.querySelectorAll(anchor.selector);
+        if (matches.length === 1 && matches[0].tagName === anchor.tag) selectors.push(anchor.selector);
+      } catch (e) { /* 不能可靠识别时不恢复该项。 */ }
+    });
+    return { left: window.scrollX || 0, top: window.scrollY || 0, scroll: scroll, selectors: selectors };
+  }
+  function restoreViewState(state) {
+    if (!state || typeof state !== 'object') return;
+    try { window.scrollTo(Number(state.left) || 0, Number(state.top) || 0); } catch (e) { /* 不支持滚动时跳过。 */ }
+    (Array.isArray(state.scroll) ? state.scroll : []).forEach(function (item) {
+      try {
+        var matches = document.querySelectorAll(item.selector);
+        if (matches.length === 1) { matches[0].scrollLeft = Number(item.left) || 0; matches[0].scrollTop = Number(item.top) || 0; }
+      } catch (e) { /* 失效选择器不能影响其他容器。 */ }
+    });
+    var items = (Array.isArray(state.selectors) ? state.selectors : []).map(function (selector) {
+      try { var matches = document.querySelectorAll(selector); return matches.length === 1 ? matches[0] : null; } catch (e) { return null; }
+    }).filter(function (node) { return node && document.body.contains(node) && !isLayerHidden(node) && !isLayerLocked(node); });
+    if (items.length > 1) selectLayerItems(items);
+    else select(items[0] || null);
+  }
   // ---------- 接收宿主命令 ----------
   ipcRenderer.on('pe-command', function (evt, cmd) {
     // 宿主切换模式/选中态时，未完成的长按应作废旧操作，避免突然冒出副本。
     cancelCopyPress();
+    if (cmd && ['applyInteraction', 'applyComponentAttr', 'applyComponentOptions', 'applyText', 'applyPosition', 'applyStyle'].indexOf(cmd.cmd) >= 0) beginHistory();
     switch (cmd && cmd.cmd) {
+      case 'history-capture':
+        ipcRenderer.sendToHost('pe-history-state', { request: cmd.request, state: captureViewState() }, guestSession);
+        break;
+      case 'history-restore': restoreViewState(cmd.state); break;
+      case 'history-apply':
+        var applied = applyHistory(cmd);
+        ipcRenderer.sendToHost('pe-history-result', { request: cmd.request, ok: applied }, guestSession);
+        break;
       case 'pick-interaction-target':
         if (!interactMode && !panMode && selected) { pickingInteractionTarget = true; ipcRenderer.sendToHost('pe-status', '请在画布中点击交互目标，Esc 取消', guestSession); }
         break;
@@ -1732,6 +2011,7 @@
         var allowedAttribute = ['placeholder', 'disabled', 'checked'].indexOf(cmd.name) !== -1 ||
           (cmd.name === 'src' && attrTarget && attrTarget.tagName.toLowerCase() === 'img' && imageSafe);
         if (attrTarget && allowedAttribute) {
+          if (cmd.name === 'checked') historyExtras.set(attrTarget, !!attrTarget.checked);
           var attrValue = cmd.value == null || cmd.value === false ? null : String(cmd.value);
           if (attrValue === null) attrTarget.removeAttribute(cmd.name);
           else attrTarget.setAttribute(cmd.name, attrValue);
@@ -1742,6 +2022,7 @@
       case 'applyComponentOptions':
         var optionTarget = cmd.selector ? document.querySelector(cmd.selector) : selected;
         if (optionTarget && optionTarget.tagName.toLowerCase() === 'select' && canEditComponentOptions(optionTarget) && Array.isArray(cmd.options)) {
+          historyExtras.set(optionTarget, Array.prototype.map.call(optionTarget.options, function (option) { return option.selected; }));
           var options = cmd.options.map(function (o) { return { label: String(o.label || ''), value: String(o.value || ''), disabled: !!o.disabled, selected: !!o.selected }; });
           optionTarget.replaceChildren();
           options.forEach(function (o) {
@@ -1859,9 +2140,11 @@
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('scroll', refreshOverlay, true);
     document.addEventListener('scroll', notifyPosition, true);
+    document.addEventListener('scroll', scheduleHistoryView, true);
     document.addEventListener('scroll', invalidateSnapOnScroll, true);
     window.addEventListener('resize', refreshOverlay);
     window.addEventListener('resize', notifyPosition);
+    window.addEventListener('scroll', scheduleHistoryView, true);
     window.addEventListener('resize', renderLayoutVisuals);
     overlay.addEventListener('mousedown', function (e) {
       var h = e.target.getAttribute && e.target.getAttribute('data-h');

@@ -14,7 +14,11 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 10));
   w.eval(fs.readFileSync('src/component-library.js', 'utf8'));
   w.eval(fs.readFileSync('src/editor.js', 'utf8'));
   const view = doc.getElementById('preview');
-  view.send = (_, cmd) => commands.push(cmd);
+  view.send = (_, cmd) => {
+    commands.push(cmd);
+    // 模拟 guest 完成就地历史操作，使断言等待实际回执。
+    if (cmd.cmd === 'history-apply') message('pe-history-result', { request: cmd.request, ok: true });
+  };
   view.executeJavaScript = async () => {};
   doc.getElementById('btn-open').click(); await tick();
   const session = new URL(view.src).searchParams.get('peSession');
