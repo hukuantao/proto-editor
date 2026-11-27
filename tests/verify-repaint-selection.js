@@ -1,0 +1,24 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+(async function () {
+  const dom = new JSDOM('<!doctype html><body><div id="root"><p id="item">原文</p></div></body>',{runScripts:'outside-only',pretendToBeVisual:true});
+  const w = dom.window, sent = [];
+  w.require = () => ({ipcRenderer:{on:()=>{},sendToHost:(...args)=>sent.push(args)}});
+  w.eval(fs.readFileSync('src/inject.js','utf8'));
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  w.document.getElementById('item').dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  w.__PE_NO_OBSERVER__ = true;
+  w.__PE_PATCHES__ = [{type:'text',selector:'#item',value:'修改'}];
+  w.eval(fs.readFileSync('src/runtime.js','utf8'));
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  w.document.getElementById('root').innerHTML = '<p id="item">重绘</p>';
+  await new Promise(resolve => setTimeout(resolve,220));
+  const selects = sent.filter(x=>x[0] === 'pe-select');
+  assert(selects.length >= 2 && selects.at(-1)[1].selector === '#item', 'selection is restored to the stable replacement');
+  w.document.getElementById('root').innerHTML = '<p id="other">重绘</p>';
+  await new Promise(resolve => setTimeout(resolve,220));
+  assert(sent.some(x=>x[0] === 'pe-status' && /失效|未找到/.test(x[1])), 'missing target is reported');
+  dom.window.close();
+  console.log('Preview selection recovery checks passed');
+})().catch(e=>{console.error(e);process.exitCode=1});

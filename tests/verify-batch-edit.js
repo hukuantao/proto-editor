@@ -1,0 +1,46 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const dom = new JSDOM('<!doctype html><body><div id="a">A</div><div id="b">B</div></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const w = dom.window, d = w.document, sent = [];
+let command;
+w.require = () => ({ ipcRenderer: { sendToHost: (...v) => sent.push(v), on: (_, fn) => { command = fn; } } });
+const a = d.getElementById('a'), b = d.getElementById('b');
+a.getBoundingClientRect = () => ({left:20,top:20,right:70,bottom:60,width:50,height:40});
+b.getBoundingClientRect = () => ({left:100,top:20,right:150,bottom:60,width:50,height:40});
+w.eval(fs.readFileSync('src/inject.js', 'utf8')); d.dispatchEvent(new w.Event('DOMContentLoaded'));
+function mouse(el, type, x, y, shiftKey = false) { el.dispatchEvent(new w.MouseEvent(type, {bubbles:true,cancelable:true,button:0,clientX:x,clientY:y,shiftKey})); }
+function key(k, opts = {}) { d.dispatchEvent(new w.KeyboardEvent('keydown', {bubbles:true,cancelable:true,key:k,...opts})); }
+function patches() { return sent.filter(x => x[0] === 'pe-patch').map(x => x[1]); }
+mouse(a,'click',20,20); mouse(b,'click',100,20,true);
+mouse(b,'mousedown',100,20); mouse(d,'mousemove',130,40); mouse(d,'mouseup',130,40);
+let patch = patches().at(-1);
+assert(patch && patch.type === 'batch' && patch.patches.length === 2, 'group drag emits one atomic batch');
+assert(a.style.transform.includes('30px') && b.style.transform.includes('30px'), 'both members move');
+const beforeNudge = patches().length;
+key('ArrowRight'); patch = patches().at(-1);
+assert(patches().length === beforeNudge + 1 && patch.type === 'batch' && patch.patches.length === 2, 'arrow key nudges all selected elements');
+command(null, {cmd:'applyStyle', selector:'#b', selectors:['#a','#b'], css:{color:'red'}, liveGroup:'font-1', liveRequest:'r1'});
+command(null, {cmd:'applyStyle', selector:'#b', selectors:['#a','#b'], css:{'font-weight':'700'}, liveGroup:'font-1', liveRequest:'r2'});
+patch = patches().at(-1);
+assert(patch.type === 'batch' && patch.patches.every(p => p.css.color === 'red' && p.css['font-weight'] === '700'), 'batch style accumulates same-group edits for replay');
+assert.strictEqual(a.style.color, 'red'); assert.strictEqual(b.style.fontWeight, '700');
+key('c', {ctrlKey:true}); key('v', {ctrlKey:true}); patch = patches().at(-1);
+assert(patch.type === 'batch' && patch.patches.length === 2 && patch.patches.every(p => p.type === 'insert'), 'copy paste produces one batch of insertions');
+assert.strictEqual(d.querySelectorAll('[data-pe-insert]').length, 2, 'copy paste inserts copies');
+key('Delete'); patch = patches().at(-1);
+assert(patch.type === 'batch' && patch.patches.length === 2, 'delete removes selected copies in one batch');
+mouse(d.body,'mousedown',0,0,true); mouse(d,'mousemove',180,90,true); mouse(d,'mouseup',180,90,true);
+assert.strictEqual(sent.filter(x => x[0] === 'pe-select').at(-1)[1].selectionCount, 2, 'shift drag selects visible elements in rectangle');
+command(null, {cmd:'layers-state', state:{ '#a': {locked:true} }});
+key('a', {ctrlKey:true});
+assert.strictEqual(sent.filter(x => x[0] === 'pe-select').at(-1)[1].selectionCount, 1, 'select all skips locked element');
+command(null, {cmd:'layers-state', state:{}});
+const origStyle = w.getComputedStyle.bind(w);
+w.getComputedStyle = element => element === b ? new Proxy(origStyle(element), { get(target, name) { return name === 'rotate' ? '90deg' : target[name]; } }) : origStyle(element);
+const nudgeCount = patches().length;
+key('ArrowRight');
+assert.strictEqual(patches().length, nudgeCount + 1);
+assert.match(b.style.transform, /-1px/, 'individual rotation is considered for screen-coordinate movement');
+w.getComputedStyle = origStyle;
+dom.window.close(); console.log('Batch editing checks passed');

@@ -1,0 +1,28 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const html = '<!doctype html><html><body><section><div></div><div class="decoy">nested</div></section><div class="target">target</div><div id="has-id"><span>child</span></div><div data-pe-insert="saved"><span>inserted</span></div></body></html>';
+const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true });
+const w = dom.window, doc = w.document, sent = []; let command;
+w.require = () => ({ ipcRenderer: { sendToHost: (...args) => sent.push(args), on: (_, cb) => { command = cb; } } });
+w.eval(fs.readFileSync('src/inject.js', 'utf8'));
+doc.dispatchEvent(new w.Event('DOMContentLoaded'));
+function click(el) { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true })); }
+click(doc.querySelector('.target'));
+command(null, { cmd: 'applyStyle', css: { color: 'red' } });
+const patch = sent.filter(e => e[0] === 'pe-patch').at(-1)[1];
+assert.strictEqual(patch.selector, 'body > div:nth-child(2)', 'top-level selector is anchored to body');
+const replay = new JSDOM(html, { runScripts: 'outside-only' });
+replay.window.__PE_PATCHES__ = [patch]; replay.window.__PE_NO_OBSERVER__ = true;
+replay.window.eval(fs.readFileSync('src/runtime.js', 'utf8'));
+replay.window.document.dispatchEvent(new replay.window.Event('DOMContentLoaded'));
+assert.strictEqual(replay.window.document.querySelector('.target').style.color, 'red', 'replay targets the original element');
+assert.strictEqual(replay.window.document.querySelector('.decoy').style.color, '', 'nested earlier match is unchanged');
+click(doc.querySelector('#has-id span'));
+assert.strictEqual(sent.filter(e => e[0] === 'pe-select').at(-1)[1].selector, '#has-id > span:nth-child(1)');
+click(doc.querySelector('[data-pe-insert="saved"] span'));
+assert.strictEqual(sent.filter(e => e[0] === 'pe-select').at(-1)[1].selector, '[data-pe-insert="saved"] > span:nth-child(1)');
+click(doc.body);
+assert.strictEqual(sent.filter(e => e[0] === 'pe-select').at(-1)[1].selector, 'body');
+replay.window.close(); dom.window.close();
+console.log('Selector anchoring checks passed');

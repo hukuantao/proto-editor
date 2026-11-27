@@ -1,0 +1,41 @@
+/*
+ * 预加载脚本：向页面暴露最小 API。
+ *
+ * 注意：Electron 20 起渲染进程默认开启 sandbox，沙箱化的 preload 只能
+ * require('electron')，无法 require('fs') / require('path')。
+ * 之前这里用 fs 同步读取 runtime.js，会让 preload 直接抛错，
+ * window.pe 从未被暴露，editor.js 在取 window.pe.injectPath 时中断，
+ * 表现为「打开原型」按钮点了没反应、组件库空白。
+ * 现在文件读取统一交给主进程（get-runtime），preload 只依赖 electron 模块。
+ */
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('pe', {
+  getRuntime: () => ipcRenderer.invoke('get-runtime'),
+  openFile: () => ipcRenderer.invoke('open-file'),
+  openRecentFile: (filePath) => ipcRenderer.invoke('open-recent-file', filePath),
+  getRecentFiles: () => ipcRenderer.invoke('get-recent-files'),
+  // 退出提醒用：主进程只读这个布尔值，不直接碰渲染层状态。
+  notifyDirty: (dirty) => ipcRenderer.send('set-dirty', !!dirty),
+  reloadFile: (filePath) => ipcRenderer.invoke('reload-file', filePath),
+  confirmRefresh: (action) => ipcRenderer.invoke('confirm-refresh', action),
+  notifySaveConflict: (message) => ipcRenderer.invoke('notify-save-conflict', message),
+  saveFile: (payload) => ipcRenderer.invoke('save-file', payload),
+  saveFileAs: (payload) => ipcRenderer.invoke('save-file-as', payload),
+  confirmPatchIssues: (issues) => ipcRenderer.invoke('confirm-patch-issues', issues),
+  writePreview: (payload) => ipcRenderer.invoke('write-preview', payload),
+  registerPreviewSession: (payload) => ipcRenderer.invoke('register-preview-session', payload),
+  cleanupPreview: () => ipcRenderer.invoke('cleanup-preview'),
+  // 主进程菜单点击时把动作名发过来；渲染层只收动作名，不碰 IPC 细节。
+  onMenuAction: (callback) => ipcRenderer.on('pe-menu-action', (_event, action) => callback(action)),
+  // 浏览器预览：HTML 里的原型点击被编辑拦截，交给浏览器才能试真实交互。
+  getBrowser: () => ipcRenderer.invoke('get-browser'),
+  saveBrowser: (browser) => ipcRenderer.invoke('save-browser', { browser }),
+  pickBrowser: () => ipcRenderer.invoke('pick-browser'),
+  openPreview: (payload) => ipcRenderer.invoke('open-preview', payload),
+  // 快捷键设置：全部通过 IPC 交给主进程，渲染层不直接读写配置文件。
+  getShortcuts: () => ipcRenderer.invoke('get-shortcuts'),
+  saveShortcuts: (shortcuts) => ipcRenderer.invoke('save-shortcuts', { shortcuts }),
+  resetShortcuts: () => ipcRenderer.invoke('reset-shortcuts'),
+  setShortcutCapture: (on) => ipcRenderer.invoke('set-shortcut-capture', { on })
+});

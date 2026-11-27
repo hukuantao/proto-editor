@@ -1,0 +1,20 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+(async () => {
+  const dom = new JSDOM('<!doctype html><body><main id="app"><button id="source">执行</button><div id="target">原文</div></main></body>', { runScripts: 'outside-only', pretendToBeVisual: true, url: 'https://example.test/' });
+  const w = dom.window, d = w.document;
+  w.__PROTO_EDITOR_PATCHES__ = [{ type: 'interaction', selector: '#source', action: { type: 'text', target: '#target', value: '修改后' } }];
+  w.eval(fs.readFileSync('src/runtime.js', 'utf8'));
+  d.dispatchEvent(new w.Event('DOMContentLoaded'));
+  d.getElementById('source').click();
+  assert.strictEqual(d.getElementById('target').textContent, '修改后');
+  d.getElementById('app').innerHTML = '<button id="source">执行</button><div id="target">原文</div>';
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.strictEqual(d.getElementById('target').textContent, '修改后', 'dynamic rerender restores interaction state');
+  assert(d.getElementById('source').hasAttribute('data-pe-interaction'), 'dynamic rerender restores interaction binding');
+  d.getElementById('source').click();
+  assert.strictEqual(d.getElementById('target').textContent, '修改后');
+  dom.window.close();
+  console.log('Interaction replay checks passed');
+})().catch(e => { console.error(e); process.exitCode = 1; });

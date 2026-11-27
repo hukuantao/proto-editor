@@ -1,0 +1,36 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const dom = new JSDOM(fs.readFileSync('src/index.html', 'utf8'), { runScripts: 'outside-only', pretendToBeVisual: true });
+const { window } = dom;
+window.pe = { getRuntime: () => Promise.resolve({}), cleanupPreview: () => {} };
+window.eval(fs.readFileSync('src/component-library.js', 'utf8'));
+window.eval(fs.readFileSync('src/editor.js', 'utf8'));
+const doc = window.document;
+const view = doc.getElementById('preview');
+const sent = [];
+view.send = (_, command) => sent.push(command);
+function selectItem(family) {
+  const event = new window.Event('ipc-message');
+  event.channel = 'pe-select';
+  event.args = [{ selector: '#item', css: {}, font: { family, size: '18px', weight: '400', style: 'normal', align: 'left', color: 'rgb(0, 0, 0)' } }];
+  view.dispatchEvent(event);
+}
+selectItem('"Segoe UI", sans-serif');
+const input = doc.getElementById('prop-font-family');
+const picker = doc.getElementById('prop-font-preset');
+assert(picker && picker.tagName === 'SELECT', 'font presets are a selectable dropdown');
+assert.strictEqual(input.value, '"Segoe UI", sans-serif', 'custom existing font stack is retained');
+picker.value = 'Microsoft YaHei';
+picker.dispatchEvent(new window.Event('change', { bubbles: true }));
+assert.strictEqual(input.value, 'Microsoft YaHei', 'selecting a preset updates the font');
+doc.getElementById('btn-apply-font').click();
+assert.strictEqual(sent.at(-1).css['font-family'], 'Microsoft YaHei', 'selected preset is applied');
+input.value = 'Custom Font, serif';
+input.dispatchEvent(new window.Event('input', { bubbles: true }));
+doc.getElementById('btn-apply-font').click();
+assert.strictEqual(sent.at(-1).css['font-family'], 'Custom Font, serif', 'custom input remains editable');
+selectItem('Arial');
+assert.strictEqual(picker.value, 'Arial', 'known font selection is restored');
+dom.window.close();
+console.log('Font picker checks passed');

@@ -1,0 +1,15 @@
+const assert = require('assert');
+const { JSDOM } = require('jsdom');
+const { parseColor, toRgba } = require('../src/color-controls');
+const dom = new JSDOM('<!doctype html><body></body>');
+const doc = dom.window.document;
+assert.deepStrictEqual(parseColor(doc, 'rgb(12, 34, 56)'), { hex: '#0c2238', alpha: 1 });
+assert.deepStrictEqual(parseColor(doc, 'rgba(12, 34, 56, 0.25)'), { hex: '#0c2238', alpha: 0.25 });
+assert.deepStrictEqual(parseColor(doc, 'transparent'), { hex: '#000000', alpha: 0 });
+assert.strictEqual(parseColor(doc, 'not a color'), null);
+assert.strictEqual(parseColor(doc, 'currentColor'), null);
+assert.strictEqual(parseColor(doc, 'var(--missing)'), null);
+assert.strictEqual(toRgba('#0c2238', 35), 'rgba(12, 34, 56, 0.35)');
+assert.strictEqual(toRgba('#0c2238', 100), 'rgba(12, 34, 56, 1)');
+dom.window.close();
+console.log('Color controls checks passed');

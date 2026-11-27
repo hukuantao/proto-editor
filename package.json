@@ -1,0 +1,38 @@
+{
+  "name": "proto-editor",
+  "version": "0.1.0",
+  "description": "高保真 HTML 原型可视化编辑器",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "test": "node tests/run-all.js",
+    "test:live": "node tests/run-all.js live",
+    "verify:shortcuts": "node tests/verify-shortcuts.js",
+    "verify:gestures": "node tests/verify-gestures.js",
+    "verify:recent-close": "node tests/verify-recent-close.js"
+  },
+  "build": {
+    "appId": "local.proto-editor",
+    "electronDist": "node_modules/electron/dist",
+    "electronFuses": {
+      "runAsNode": false
+    },
+    "files": ["main.js", "preload.js", "src/**/*"],
+    "win": {
+      "artifactName": "ProtoEditor-Setup-${version}-${arch}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": ["zh_CN"],
+      "shortcutName": "原型编辑器"
+    }
+  },
+  "devDependencies": {
+    "electron": "^30.5.1",
+    "electron-builder": "26.0.12",
+    "jsdom": "^31.0.1"
+  }
+}

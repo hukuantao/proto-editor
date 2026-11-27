@@ -1,0 +1,28 @@
+.pe-context-menu[hidden] { display: none; }
+.pe-context-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 166px;
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  padding: 5px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #dce4e9);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px #14252e30;
+}
+.pe-context-menu button {
+  display: block;
+  width: 100%;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 5px;
+  text-align: left;
+  background: transparent;
+  font-size: 12px;
+}
+.pe-context-menu button:hover:not(:disabled),
+.pe-context-menu button:focus-visible { background: var(--accent-soft, #e1f3ef); color: var(--accent-dark, #055b50); }
+.pe-context-menu button[data-action=delete] { color: #9f2637; }
+.pe-context-menu button[data-action=delete]:is(:hover,:focus-visible) { background: #fff0f0; }
+.pe-context-menu button:is([data-action=up],[data-action=copy-style],[data-action=delete]) { margin-top: 4px; border-top: 1px solid var(--line, #dce4e9); }

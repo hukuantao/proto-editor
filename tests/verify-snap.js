@@ -1,0 +1,103 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const dom = new JSDOM('<!doctype html><html><body><div id="item"><span id="child">Item</span></div><div id="other">Other</div><div id="hidden" style="display:none"></div><div style="opacity:0"><span id="invisible">Invisible</span></div></body></html>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const w = dom.window, d = w.document, events = [];
+let command;
+w.require = () => ({ ipcRenderer: { sendToHost: (...args) => events.push(args), on: (_, cb) => { command = cb; } } });
+function rect(left, top, width, height) { return { left, top, width, height, right: left + width, bottom: top + height }; }
+const item = d.getElementById('item'), other = d.getElementById('other'), child = d.getElementById('child'), hidden = d.getElementById('hidden');
+item.getBoundingClientRect = () => rect(10, 20, 20, 20);
+child.getBoundingClientRect = () => rect(12, 22, 5, 5);
+other.getBoundingClientRect = () => rect(100, 60, 40, 30);
+hidden.getBoundingClientRect = () => rect(96, 20, 20, 20);
+d.getElementById('invisible').getBoundingClientRect = () => rect(96, 20, 20, 20);
+d.documentElement.getBoundingClientRect = () => rect(0, 0, 300, 200);
+w.eval(fs.readFileSync('src/inject.js', 'utf8'));
+d.dispatchEvent(new w.Event('DOMContentLoaded'));
+function mouse(el, type, x, y) { el.dispatchEvent(new w.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })); }
+mouse(item, 'click', 10, 20);
+mouse(item, 'mousedown', 10, 20);
+mouse(d, 'mousemove', 77, 22);
+assert.strictEqual(item.style.transform.replace(/\s/g, ''), 'translate(70px,2px)', 'right edge snaps to visible sibling left edge');
+assert.strictEqual(d.querySelectorAll('#pe-snap-guides .pe-snap-line').length > 0, true, 'temporary alignment guide is shown');
+mouse(d, 'mouseup', 77, 22);
+const patch = events.filter(e => e[0] === 'pe-patch').at(-1)[1];
+assert.strictEqual(patch.css.transform.replace(/\s/g, ''), 'translate(70px,2px)', 'snapped position is committed');
+assert.strictEqual(d.querySelectorAll('#pe-snap-guides .pe-snap-line').length, 0, 'guides clear on release');
+command(null, { cmd: 'snap', on: false });
+item.style.transform = '';
+mouse(item, 'mousedown', 10, 20);
+mouse(d, 'mousemove', 77, 22);
+mouse(d, 'mouseup', 77, 22);
+assert.strictEqual(item.style.transform.replace(/\s/g, ''), 'translate(67px,2px)', 'snap can be disabled');
+assert.strictEqual(d.querySelectorAll('#pe-snap-guides .pe-snap-line').length, 0);
+// 手动辅助线与普通候选使用相同的视口坐标，不可被编辑器自有线条误判。
+command(null, { cmd: 'snap', on: true });
+command(null, { cmd: 'guides-set', lines: [{ axis: 'x', position: 140 }] });
+other.style.display = 'none';
+item.style.transform = '';
+mouse(item, 'mousedown', 10, 20);
+mouse(d, 'mousemove', 117, 22);
+assert.strictEqual(item.style.transform.replace(/\s/g, ''), 'translate(110px,2px)', 'component snaps to a manual guide');
+mouse(d, 'mouseup', 117, 22);
+command(null, { cmd: 'guide-visible', on: false });
+item.style.transform = '';
+mouse(item, 'mousedown', 10, 20);
+mouse(d, 'mousemove', 117, 22);
+mouse(d, 'mouseup', 117, 22);
+assert.strictEqual(item.style.transform.replace(/\s/g, ''), 'translate(107px,2px)', 'hidden manual guides do not snap');
+command(null, { cmd: 'guide-visible', on: true });
+item.style.transform = '';
+mouse(item, 'mousedown', 10, 20);
+mouse(d, 'mousemove', 117, 22);
+assert(d.querySelectorAll('#pe-snap-guides .pe-snap-line').length > 0);
+d.dispatchEvent(new w.Event('scroll'));
+assert.strictEqual(d.querySelectorAll('#pe-snap-guides .pe-snap-line').length, 0, 'scroll clears stale guides');
+mouse(d, 'mousemove', 117, 22);
+mouse(d, 'mouseup', 117, 22);
+assert.strictEqual(item.style.transform.replace(/\s/g, ''), 'translate(107px,2px)', 'a scrolled gesture does not reuse stale snap targets');
+w.close();
+
+// 元素自身的 class 变换和祖先缩放应被保留，鼠标位移按父坐标系换算。
+const transformed = new JSDOM('<!doctype html><html><head><style>.rotated { transform: rotate(90deg); }</style></head><body><div id="parent" style="transform:matrix(2,0,0,2,0,0)"><div id="item" class="rotated"></div></div></body></html>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const tw = transformed.window, td = tw.document, tevents = [];
+let tcommand;
+tw.require = () => ({ ipcRenderer: { sendToHost: (...args) => tevents.push(args), on: (_, cb) => { tcommand = cb; } } });
+const titem = td.getElementById('item');
+titem.getBoundingClientRect = () => rect(20, 40, 40, 40);
+tw.eval(fs.readFileSync('src/inject.js', 'utf8'));
+td.dispatchEvent(new tw.Event('DOMContentLoaded'));
+function tmouse(el, type, x, y) { el.dispatchEvent(new tw.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })); }
+tcommand(null, { cmd: 'snap', on: false });
+tmouse(titem, 'click', 20, 40);
+tmouse(titem, 'mousedown', 20, 40);
+tmouse(td, 'mousemove', 40, 50);
+tmouse(td, 'mouseup', 40, 50);
+assert.strictEqual(titem.style.transform.replace(/\s/g, ''), 'translate(10px,5px)rotate(90deg)', 'viewport movement is converted and class transform is retained');
+const tpatch = tevents.filter(e => e[0] === 'pe-patch').at(-1)[1];
+assert.strictEqual(tpatch.css.transform.replace(/\s/g, ''), 'translate(10px,5px)rotate(90deg)', 'saved patch retains the same transform');
+assert.strictEqual(tpatch.important, true, 'saved transform overrides class rules consistently');
+const tother = td.createElement('div');
+td.getElementById('parent').appendChild(tother);
+tother.getBoundingClientRect = () => rect(150, 100, 40, 40);
+titem.style.removeProperty('transform');
+tcommand(null, { cmd: 'snap', on: true });
+tmouse(titem, 'mousedown', 20, 40);
+tmouse(td, 'mousemove', 107, 40);
+tmouse(td, 'mouseup', 107, 40);
+assert.match(titem.style.transform.replace(/\s/g, ''), /^translate\(45px(?:,0px)?\)rotate\(90deg\)$/, 'snapped viewport delta is converted through a scaled ancestor');
+// 计算样式可能由 !important 类覆盖内联 transform；元件自身 zoom 也参与坐标换算。
+tcommand(null, { cmd: 'snap', on: false });
+titem.style.transform = 'scale(3)';
+const realComputedStyle = tw.getComputedStyle.bind(tw);
+tw.getComputedStyle = node => node === titem
+  ? { transform: 'rotate(90deg)', zoom: '2' }
+  : realComputedStyle(node);
+tmouse(titem, 'mousedown', 20, 40);
+tmouse(td, 'mousemove', 40, 50);
+tmouse(td, 'mouseup', 40, 50);
+assert.strictEqual(titem.style.transform.replace(/\s/g, ''), 'translate(5px,2.5px)rotate(90deg)', 'computed transform and own zoom determine movement');
+assert.strictEqual(tevents.filter(e => e[0] === 'pe-patch').at(-1)[1].css.transform.replace(/\s/g, ''), 'translate(5px,2.5px)rotate(90deg)');
+tw.close();
+console.log('Alignment snapping checks passed');

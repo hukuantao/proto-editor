@@ -1,0 +1,11 @@
+/node_modules/
+/dist/
+.tmp/
+/.verify/
+/.npm-cache/
+/.electron-cache/
+/editor.log
+/recent-files.json
+/exports/
+/dsh-image-gen/
+/.shortcut-baseline/

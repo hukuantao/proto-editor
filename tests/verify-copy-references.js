@@ -1,0 +1,13 @@
+const assert = require('assert');
+const fs = require('fs');
+const {JSDOM} = require('jsdom');
+const dom = new JSDOM('<!doctype html><body><div id="card"><label for="field">Name</label><input id="field" aria-describedby="desc"><span id="desc">Help</span></div></body>', {runScripts:'outside-only',pretendToBeVisual:true});
+const w=dom.window,d=w.document;
+w.require=()=>({ipcRenderer:{sendToHost:()=>{},on:()=>{}}});
+w.eval(fs.readFileSync('src/inject.js','utf8')); d.dispatchEvent(new w.Event('DOMContentLoaded'));
+d.getElementById('card').dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+for (const key of ['c','v']) d.dispatchEvent(new w.KeyboardEvent('keydown',{bubbles:true,cancelable:true,ctrlKey:true,key}));
+const clone=d.querySelector('[data-pe-insert]'), input=clone.querySelector('input');
+assert.strictEqual(clone.querySelector('label').htmlFor,input.id,'label reference follows copied input id');
+assert.strictEqual(input.getAttribute('aria-describedby'),clone.querySelector('span').id,'accessibility reference follows copied id');
+dom.window.close(); console.log('Copied references checks passed');

@@ -1,0 +1,42 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+
+const dom = new JSDOM('<!doctype html><body><div id="target"></div></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const { window } = dom;
+const sent = [];
+let command;
+window.require = () => ({ ipcRenderer: { sendToHost: (...args) => sent.push(args), on: (channel, cb) => { command = cb; } } });
+window.eval(fs.readFileSync('src/inject.js', 'utf8'));
+window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
+function drop(value, x, y) {
+  const e = new window.MouseEvent('drop', { bubbles: true, cancelable: true, clientX: x, clientY: y });
+  Object.defineProperty(e, 'dataTransfer', { value: { types: ['text/plain'], getData: () => value } });
+  window.document.getElementById('target').dispatchEvent(e);
+  return e;
+}
+command(null, { cmd: 'prepare-component-drag', token: '123', name: '按钮', html: '<button>按钮</button>' });
+drop('PE_COMPONENT:wrong', 90, 120);
+assert.strictEqual(sent.filter(e => e[0] === 'pe-patch').length, 0, 'untrusted drag is ignored');
+const event = drop('PE_COMPONENT:123', 90, 120);
+const patch = sent.find(e => e[0] === 'pe-patch')[1];
+assert(event.defaultPrevented, 'drop is consumed');
+assert.strictEqual(patch.type, 'insert');
+assert.strictEqual(patch.parentSelector, 'body');
+const button = window.document.querySelector('body > button');
+assert(button, 'component inserted into canvas');
+assert.strictEqual(button.style.position, 'absolute');
+assert.strictEqual(button.style.left, '90px');
+assert.strictEqual(button.style.top, '120px');
+assert(patch.html.includes('left: 90px') && patch.html.includes('top: 120px'), 'position is saved in insert patch');
+const replay = new JSDOM('<!doctype html><body><div id="target"></div></body>', { runScripts: 'outside-only' });
+replay.window.__PE_PATCHES__ = [patch, { type: 'style', selector: '[data-pe-insert="' + patch.id + '"]', css: { color: 'red' } }];
+replay.window.__PE_NO_OBSERVER__ = true;
+replay.window.eval(fs.readFileSync('src/runtime.js', 'utf8'));
+replay.window.document.dispatchEvent(new replay.window.Event('DOMContentLoaded'));
+const restored = replay.window.document.querySelector('body > button');
+assert(restored && restored.style.left === '90px' && restored.style.top === '120px', 'position survives patch replay');
+assert.strictEqual(restored.style.color, 'red', 'later edits can target the inserted component');
+replay.window.close();
+dom.window.close();
+console.log('Component drop checks passed');

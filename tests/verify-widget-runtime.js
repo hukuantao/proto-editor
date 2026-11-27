@@ -1,0 +1,48 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const widgets = require('../src/component-extra');
+function html(name) { return widgets.find(w => w.name === name).html; }
+const dom = new JSDOM('<!doctype html><body><button id="original">original</button>' +
+  ['表格', '分页', '标签页', '弹窗', '菜单', '搜索栏'].map(html).join('') + '</body>',
+  { runScripts: 'outside-only', pretendToBeVisual: true });
+const { window } = dom, d = window.document;
+window.eval(fs.readFileSync('src/widget-runtime.js', 'utf8'));
+window.eval(fs.readFileSync('src/widget-runtime.js', 'utf8'));
+d.dispatchEvent(new window.Event('DOMContentLoaded'));
+const root = type => d.querySelector('[data-pe-widget="' + type + '"]');
+const click = e => e.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+const tabs = root('tabs');
+click(tabs.querySelector('[data-pe-tab="2"]'));
+assert.strictEqual(tabs.querySelector('[data-pe-panel="2"]').hidden, false);
+assert.strictEqual(tabs.querySelector('[data-pe-panel="1"]').hidden, true);
+assert.strictEqual(tabs.querySelector('[data-pe-tab="2"]').getAttribute('aria-selected'), 'true');
+const dialog = root('dialog');
+click(dialog.querySelector('[data-pe-action="dialog-close"]'));
+assert(dialog.querySelector('[data-pe-dialog]').hidden);
+click(dialog.querySelector('[data-pe-action="dialog-open"]'));
+assert(!dialog.querySelector('[data-pe-dialog]').hidden);
+const menu = root('menu');
+click(menu.querySelector('[data-pe-action="menu-toggle"]'));
+assert.strictEqual(menu.querySelector('[data-pe-menu]').hidden, true);
+click(menu.querySelector('[data-pe-action="menu-toggle"]'));
+assert.strictEqual(menu.querySelector('[data-pe-menu]').hidden, false);
+const pagination = root('pagination');
+click(pagination.querySelector('[data-pe-action="page-next"]'));
+assert.strictEqual(pagination.querySelector('[data-pe-page-label]').textContent, '2 / 5', 'only one listener after re-injection');
+const table = root('table');
+assert.strictEqual([...table.querySelectorAll('[data-pe-row]')].filter(r => !r.hidden).length, 2);
+click(table.querySelector('[data-pe-action="page-next"]'));
+assert.strictEqual(table.querySelector('[data-pe-page-label]').textContent, '2 / 3');
+const query = table.querySelector('[data-pe-query]'); query.value = '第三';
+query.dispatchEvent(new window.Event('input', { bubbles: true }));
+assert.strictEqual([...table.querySelectorAll('[data-pe-row]')].filter(r => !r.hidden).length, 1);
+assert.match([...table.querySelectorAll('[data-pe-row]')].find(r => !r.hidden).textContent, /第三/);
+const search = root('search');
+const input = search.querySelector('[data-pe-query]'); input.value = '乙';
+input.dispatchEvent(new window.Event('input', { bubbles: true }));
+assert.deepStrictEqual([...search.querySelectorAll('[data-pe-search-item]')].filter(e => !e.hidden).map(e => e.textContent), ['示例乙']);
+let original = 0; d.getElementById('original').addEventListener('click', () => original++);
+click(d.getElementById('original')); assert.strictEqual(original, 1);
+dom.window.close();
+console.log('Widget runtime checks passed');

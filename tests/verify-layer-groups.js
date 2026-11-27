@@ -1,0 +1,35 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const dom = new JSDOM('<!doctype html><body><div id="wrap"><p>A</p><p>B</p><p>C</p></div></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const w = dom.window, events = [];
+let command;
+w.require = () => ({ ipcRenderer: { sendToHost: (...args) => events.push(args), on: (_, cb) => { command = cb; } } });
+w.eval(fs.readFileSync('src/inject.js', 'utf8'));
+w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+const nodes = w.document.querySelectorAll('#wrap > p');
+nodes[0].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+nodes[1].dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+command(null, { cmd: 'layer-group-capture' });
+assert.deepStrictEqual(Array.from(events.filter(e => e[0] === 'pe-layer-group-members').at(-1)[1]), ['#wrap > p:nth-child(1)', '#wrap > p:nth-child(2)']);
+command(null, { cmd: 'layers-groups', groups: [{ id: 'g1', name: '组合', members: ['#wrap > p:nth-child(1)', '#wrap > p:nth-child(2)'] }] });
+const wrap = w.document.getElementById('wrap');
+wrap.insertBefore(nodes[2], nodes[0]);
+setTimeout(() => {
+  const groups = events.filter(e => e[0] === 'pe-layer-groups').at(-1)[1];
+  assert.deepStrictEqual(Array.from(groups[0].members), ['#wrap > p:nth-child(2)', '#wrap > p:nth-child(3)'], 'group members follow nodes on reordering');
+  command(null, { cmd: 'deselect' });
+  command(null, { cmd: 'layer-select-group', id: 'g1' });
+  assert.strictEqual(events.filter(e => e[0] === 'pe-select').at(-1)[1].selectionCount, 2, 'selecting group selects all members');
+  command(null, { cmd: 'layers-state', state: { '#wrap > p:nth-child(2)': { locked: true } } });
+  command(null, { cmd: 'layer-select-group', id: 'g1' });
+  assert.strictEqual(events.filter(e => e[0] === 'pe-select').at(-1)[1].selectionCount, 1, 'locked member rejects whole selection without changing it');
+  command(null, { cmd: 'layers-state', state: {} });
+  nodes[0].remove();
+  setTimeout(() => {
+    command(null, { cmd: 'deselect' });
+    command(null, { cmd: 'layer-select-group', id: 'g1' });
+    assert.strictEqual(events.filter(e => e[0] === 'pe-select').at(-1)[1], null, 'removed member does not make group select unrelated element at old path');
+    dom.window.close(); console.log('Layer groups guest checks passed');
+  }, 150);
+}, 150);

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>保存重开测试</title></head>
+<body>
+  <p id="message">原始文字</p>
+  <button id="toggle" type="button">切换状态</button>
+  <span id="state">未点击</span>
+  <div id="obsolete">待删除</div>
+  <script>
+    // 模拟原型自己的交互，保存后的文件也应执行这段脚本。
+    document.getElementById('toggle').addEventListener('click', function () {
+      document.getElementById('state').textContent = '已点击';
+    });
+  </script>
+</body>
+</html>

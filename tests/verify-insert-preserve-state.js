@@ -1,0 +1,21 @@
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+(async function () {
+  const dom = new JSDOM('<!doctype html><body><main id="root"></main></body>',{runScripts:'outside-only',pretendToBeVisual:true});
+  const w = dom.window, d = w.document;
+  w.__PROTO_EDITOR_PATCHES__ = [{id:'p1',type:'insert',parentSelector:'#root',index:0,html:'<input value="初始">'}];
+  w.eval(fs.readFileSync('src/runtime.js','utf8'));
+  d.dispatchEvent(new w.Event('DOMContentLoaded'));
+  const original = d.querySelector('[data-pe-insert="p1"]');
+  original.value = '用户正在输入';
+  d.body.appendChild(d.createElement('aside'));
+  await new Promise(resolve=>setTimeout(resolve,220));
+  assert.strictEqual(d.querySelector('[data-pe-insert="p1"]'), original, 'unrelated mutations do not replace inserted element');
+  assert.strictEqual(original.value,'用户正在输入','unrelated mutations preserve user input');
+  original.remove();
+  await new Promise(resolve=>setTimeout(resolve,220));
+  assert(d.querySelector('[data-pe-insert="p1"]'), 'removed inserted element is restored');
+  dom.window.close();
+  console.log('Inserted component state preservation checks passed');
+})().catch(e=>{console.error(e);process.exitCode=1});

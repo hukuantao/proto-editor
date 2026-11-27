@@ -1,0 +1,55 @@
+// 独立 rotate/scale 与常规 transform 混用时，对齐和分布应复用拖动的坐标换算。
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const dom = new JSDOM('<!doctype html><body><div id="a"></div><div id="parent"><div id="b"></div></div><div id="c"></div></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const w = dom.window, doc = w.document, sent = [];
+let command;
+w.require = () => ({ ipcRenderer: { sendToHost: (...args) => sent.push(args), on: (_, cb) => { command = cb; } } });
+const a = doc.getElementById('a'), b = doc.getElementById('b'), c = doc.getElementById('c');
+const parent = doc.getElementById('parent');
+parent.style.rotate = '90deg'; parent.style.scale = '2';
+let bx = 100;
+a.getBoundingClientRect = () => ({ left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 });
+b.getBoundingClientRect = () => ({ left: bx, top: 0, right: bx + 20, bottom: 20, width: 20, height: 20 });
+c.getBoundingClientRect = () => ({ left: 200, top: 0, right: 220, bottom: 20, width: 20, height: 20 });
+w.eval(fs.readFileSync('src/inject.js', 'utf8'));
+doc.dispatchEvent(new w.Event('DOMContentLoaded'));
+function click(el, shift) { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: !!shift })); }
+function lastPatch() { return sent.filter(e => e[0] === 'pe-patch').at(-1)[1]; }
+click(a); click(b, true);
+command(null, { cmd: 'align', direction: 'left' });
+let change = lastPatch().patches.find(p => p.selector === '#b');
+assert(change, 'alignment moves the rotated ancestor child');
+assert.match(change.css.transform, /translate\(0px, 50px\)/, 'alignment inverts independent ancestor rotate and scale');
+b.style.transform = ''; bx = 50;
+click(c, true);
+command(null, { cmd: 'layout', operation: 'distribute-horizontal' });
+change = lastPatch().patches.find(p => p.selector === '#b');
+assert(change, 'distribution moves the middle child');
+assert.match(change.css.transform, /translate\(0px, -25px\)/, 'distribution uses the same coordinate conversion');
+const replay = new JSDOM('<!doctype html><body><div id="a"></div><div id="parent"><div id="b"></div></div><div id="c"></div></body>', { runScripts: 'outside-only' });
+replay.window.__PE_PATCHES__ = [lastPatch()]; replay.window.__PE_NO_OBSERVER__ = true;
+replay.window.eval(fs.readFileSync('src/runtime.js', 'utf8'));
+replay.window.document.dispatchEvent(new replay.window.Event('DOMContentLoaded'));
+assert.match(replay.window.document.getElementById('b').style.transform, /translate\(0px, -25px\)/, 'distribution replays the corrected transform');
+// 不能换算的三维旋转应整体拒绝，不能只移动其余选中元件。
+parent.style.rotate = 'x 45deg';
+a.style.transform = ''; b.style.transform = ''; c.style.transform = '';
+const count = sent.filter(e => e[0] === 'pe-patch').length;
+command(null, { cmd: 'align', direction: 'left' });
+assert.strictEqual(sent.filter(e => e[0] === 'pe-patch').length, count, 'unsupported transform aborts the entire alignment');
+assert.strictEqual(c.style.transform, '', 'unsupported transform does not move other elements');
+assert(sent.some(e => e[0] === 'pe-status' && /无法|不支持/.test(e[1])), 'unsupported transform is reported');
+parent.style.rotate = 'none'; parent.style.scale = 'none';
+b.style.rotate = '90deg'; b.style.scale = '2'; bx = 100;
+click(a); click(b, true);
+command(null, { cmd: 'align', direction: 'left' });
+change = lastPatch().patches.find(p => p.selector === '#b');
+assert.match(change.css.transform, /translate\(0px, 50px\)/, 'alignment accounts for the element own individual rotate and scale');
+b.style.rotate = 'none'; b.style.scale = 'none'; b.style.transform = ''; b.style.zoom = '150%';
+command(null, { cmd: 'align', direction: 'left' });
+change = lastPatch().patches.find(p => p.selector === '#b');
+assert.match(change.css.transform, /translate\(-66\.667px, 0px\)/, 'percentage zoom uses the same conversion as dragging');
+replay.window.close(); dom.window.close();
+console.log('Layout transform checks passed');
