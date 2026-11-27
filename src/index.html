@@ -91,11 +91,12 @@
       <div class="field geometry-field">
         <label>位置与大小（px）</label>
         <div class="grid2">
-          <label><span>左移</span><input id="prop-left" type="number"></label>
-          <label><span>上移</span><input id="prop-top" type="number"></label>
+          <label><span>X</span><input id="prop-left" type="number"></label>
+          <label><span>Y</span><input id="prop-top" type="number"></label>
           <label><span>宽度</span><input id="prop-width" type="number"></label>
           <label><span>高度</span><input id="prop-height" type="number"></label>
         </div>
+        <small id="position-size-hint" class="alignment-hint" hidden>普通行内元素无法使用位移，设置宽度和高度也可能不生效。</small>
         <button id="btn-apply-style" class="block">应用位置 / 大小</button>
       </div>
       <div class="field">

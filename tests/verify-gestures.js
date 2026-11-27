@@ -107,21 +107,21 @@ assert(copy.html.includes('data-pe-insert="' + copy.id + '"'), 'copy html carrie
 const clone = doc.querySelector('[data-pe-insert="' + copy.id + '"]');
 assert(clone, 'copy exists in the live DOM');
 assert.notStrictEqual(clone, item, 'copy is a new node');
-assert(clone.style.transform.replace(/\s/g, '').includes('translate(18px,18px)'), 'copy is visually offset');
+assert(clone.style.getPropertyValue('translate') === '18px 18px', 'copy is visually offset');
 assert.strictEqual(doc.querySelectorAll('#item').length, 1, 'original id is not duplicated');
 assert.strictEqual(selects().at(-1).selector, '[data-pe-insert="' + copy.id + '"]', 'copy becomes selected');
 assert(events.some((e) => e[0] === 'pe-status' && String(e[1]).includes('已复制元件')), 'status reports the copy');
 
 // 长按后继续按住拖动：副本实时跟随指针，松键落定一条 style 补丁。
 mouse(doc, 'mousemove', 60, 45);
-const movedTransform = clone.style.transform.replace(/\s/g, '');
-assert(movedTransform.includes('translate(18px,18px)translate(50px,35px)'), 'dragging offsets the copy live');
+const movedTranslate = clone.style.getPropertyValue('translate');
+assert(movedTranslate === '68px 53px', 'dragging offsets the copy live');
 mouse(doc, 'mouseup', 60, 45);
 assert.strictEqual(patches().length, patchBase + 2, 'drag emits one additional style patch');
 const movePatch = patches().at(-1);
 assert.strictEqual(movePatch.type, 'style', 'final position is a style patch');
 assert.strictEqual(movePatch.selector, '[data-pe-insert="' + copy.id + '"]', 'style patch targets the copy');
-assert(movePatch.css.transform.replace(/\s/g, '').includes('translate(50px,35px)'), 'style patch keeps drag offset');
+assert(movePatch.css.translate === '68px 53px', 'style patch keeps drag offset');
 assert(events.some((e) => e[0] === 'pe-status' && String(e[1]).includes('已复制并移动元件')), 'status reports final placement');
 const copyPatches = [copy, movePatch];
 
@@ -160,7 +160,7 @@ replayDom.window.eval(fs.readFileSync('src/runtime.js', 'utf8'));
 replayDom.window.document.dispatchEvent(new replayDom.window.Event('DOMContentLoaded'));
 const replayClone = replayDom.window.document.querySelector('[data-pe-insert="' + copy.id + '"]');
 assert(replayClone, 'copy patch replays into a fresh document');
-assert(replayClone.style.transform.replace(/\s/g, '').includes('translate(18px,18px)translate(50px,35px)'), 'replayed copy keeps its final dragged offset');
+assert(replayClone.style.getPropertyValue('translate') === '68px 53px', 'replayed copy keeps its final dragged offset');
 
 dom.window.close();
 replayDom.window.close();

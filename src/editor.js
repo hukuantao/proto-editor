@@ -646,7 +646,7 @@
     }
     var request = 'req-' + (++liveSequence);
     cmd.selector = state.selected.selector;
-    if (cmd.cmd === 'applyStyle' && Array.isArray(state.selected.selectors) && state.selected.selectors.length > 1) cmd.selectors = state.selected.selectors.slice();
+    if ((cmd.cmd === 'applyStyle' || cmd.cmd === 'applyPosition') && Array.isArray(state.selected.selectors) && state.selected.selectors.length > 1) cmd.selectors = state.selected.selectors.slice();
     cmd.liveGroup = group;
     cmd.liveRequest = request;
     livePending[request] = new Promise(function (resolve) {
@@ -730,6 +730,8 @@
       if (contextMenu) contextMenu.hide();
     } else if (ch === 'pe-select') {
       showSelection(d);
+    } else if (ch === 'pe-position') {
+      updatePosition(d);
     } else if (ch === 'pe-interaction-target') {
       if (interactionControls) interactionControls.picked(d);
     } else if (ch === 'pe-placing') {
@@ -795,12 +797,20 @@
     $('sel-tag').textContent = (info.selectionCount > 1 ? '已选 ' + info.selectionCount + ' 个元件 · ' : '') + info.selector;
     $('prop-text').value = info.text || '';
     textBaseline = $('prop-text').value;
-    ['left', 'top', 'width', 'height'].forEach(function (key) {
+    // X/Y 是渲染位置，宽高仍使用原有样式值。
+    ['left', 'top'].forEach(function (key) {
+      var axis = key === 'left' ? 'x' : 'y';
+      var value = info.position && info.position[axis];
+      $('prop-' + key).value = Number.isFinite(value) ? String(value) : '';
+      positionBaseline[key] = $('prop-' + key).value;
+    });
+    ['width', 'height'].forEach(function (key) {
       var value = info.css && info.css[key] || '';
       var n = parseFloat(value);
       $('prop-' + key).value = Number.isFinite(n) ? String(n) : '';
       positionBaseline[key] = $('prop-' + key).value;
     });
+    $('position-size-hint').hidden = info.sizeEditable !== false;
     var font = info.font || {};
     $('prop-font-family').value = font.family || '';
     syncFontPreset();
@@ -817,6 +827,17 @@
 
   // ---------- 属性面板操作 ----------
   var textBaseline = '', positionBaseline = {};
+  function updatePosition(position) {
+    if (!state.selected || !position || position.selector !== state.selected.selector) return;
+    state.selected.position = { x: position.x, y: position.y };
+    ['left', 'top'].forEach(function (key) {
+      var input = $('prop-' + key), value = position[key === 'left' ? 'x' : 'y'];
+      // 用户正在输入时保留输入内容，下一次位置通知会继续同步。
+      if (!Number.isFinite(value) || document.activeElement === input) return;
+      input.value = String(value);
+      positionBaseline[key] = input.value;
+    });
+  }
   function applyText(source) {
     var value = $('prop-text').value;
     if (!state.selected || value === textBaseline) return;
@@ -830,21 +851,31 @@
     if (!state.selected) return;
     var value = $('prop-' + key).value;
     if (value === positionBaseline[key] || (value === '' && !allowEmpty)) return;
+    if ((key === 'left' || key === 'top') && value === '') return;
     var n = Number(value);
     if (value !== '' && (!Number.isFinite(n) || ((key === 'width' || key === 'height') && n < 0))) return;
-    var css = {}; css[key] = value === '' ? '' : n + 'px';
-    sendLive({ cmd: 'applyStyle', css: css }, source);
+    if (key === 'left' || key === 'top') {
+      sendLive({ cmd: 'applyPosition', axis: key === 'left' ? 'x' : 'y', value: n }, source);
+    } else {
+      var css = {}; css[key] = value === '' ? '' : n + 'px';
+      sendLive({ cmd: 'applyStyle', css: css }, source);
+    }
     positionBaseline[key] = value;
   }
   ['left', 'top', 'width', 'height'].forEach(function (key) {
     var input = $('prop-' + key);
     input.addEventListener('input', function () { applyPosition(key, input, false); });
     input.addEventListener('change', function () { applyPosition(key, input, true); liveGroups.delete(input); });
-    input.addEventListener('blur', function () { liveGroups.delete(input); });
+    input.addEventListener('blur', function () {
+      liveGroups.delete(input);
+      if ((key === 'left' || key === 'top') && state.selected && state.selected.position) {
+        updatePosition({ selector: state.selected.selector, x: state.selected.position.x, y: state.selected.position.y });
+      }
+    });
   });
   $('btn-apply-style').addEventListener('click', function () {
-    var button = this;
-    ['left', 'top', 'width', 'height'].forEach(function (key) { applyPosition(key, button, true); });
+    // 位置与尺寸各自归组，避免非 important 的位移和尺寸样式合并。
+    ['left', 'top', 'width', 'height'].forEach(function (key) { applyPosition(key, $('prop-' + key), true); });
   });
   function applyFont(source, automatic) {
     if (!state.selected || !fontBaseline) return;

@@ -16,7 +16,7 @@ mouse(a,'click',20,20); mouse(b,'click',100,20,true);
 mouse(b,'mousedown',100,20); mouse(d,'mousemove',130,40); mouse(d,'mouseup',130,40);
 let patch = patches().at(-1);
 assert(patch && patch.type === 'batch' && patch.patches.length === 2, 'group drag emits one atomic batch');
-assert(a.style.transform.includes('30px') && b.style.transform.includes('30px'), 'both members move');
+assert(a.style.getPropertyValue('translate').includes('30px') && b.style.getPropertyValue('translate').includes('30px'), 'both members move');
 const beforeNudge = patches().length;
 key('ArrowRight'); patch = patches().at(-1);
 assert(patches().length === beforeNudge + 1 && patch.type === 'batch' && patch.patches.length === 2, 'arrow key nudges all selected elements');
@@ -41,6 +41,6 @@ w.getComputedStyle = element => element === b ? new Proxy(origStyle(element), { 
 const nudgeCount = patches().length;
 key('ArrowRight');
 assert.strictEqual(patches().length, nudgeCount + 1);
-assert.match(b.style.transform, /-1px/, 'individual rotation is considered for screen-coordinate movement');
+assert.strictEqual(b.style.getPropertyValue('translate'), '32px 20px', 'independent rotation does not rotate the screen-coordinate nudge');
 w.getComputedStyle = origStyle;
 dom.window.close(); console.log('Batch editing checks passed');

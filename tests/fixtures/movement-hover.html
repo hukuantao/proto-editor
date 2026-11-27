@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>位移与悬停动画测试</title>
+  <style>
+    body { margin: 0; }
+    #parent { position: relative; margin: 20px; width: 500px; height: 300px; }
+    #item { position: absolute; left: 40px; top: 50px; width: 120px; height: 40px; transform: scale(1); }
+    #item:hover { transform: translateY(-8px); }
+  </style>
+</head>
+<body><div id="parent"><button id="item">悬停动画</button></div></body>
+</html>

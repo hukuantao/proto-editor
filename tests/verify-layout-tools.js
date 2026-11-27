@@ -19,7 +19,7 @@ let patch = sent.filter(e => e[0] === 'pe-patch').at(-1)[1];
 assert.strictEqual(patch.type, 'batch');
 assert.strictEqual(patch.patches.length, 1);
 assert.strictEqual(patch.patches[0].selector, '#b');
-assert.match(patch.patches[0].css.transform, /30px/, 'horizontal gaps are equal');
+assert.match(patch.patches[0].css.translate, /30px/, 'horizontal gaps are equal');
 command(null, { cmd: 'layout', operation: 'same-width' });
 patch = sent.filter(e => e[0] === 'pe-patch').at(-1)[1];
 assert.strictEqual(patch.type, 'batch');

@@ -23,11 +23,8 @@
   var copyPress = null;     // Ctrl + 鼠标左键长按复制状态 {el, sx, sy, timer, clone, base, dx, dy, dragging}
   var COPY_HOLD_MS = 550;   // 长按判定阈值（毫秒）
   var COPY_MOVE_TOLERANCE = 6; // 长按期间允许的鼠标位移（像素）
-  var current = {};         // 每个元素的即时变换状态 {transformKey: 'translate(dx,dy)'}
   var panMode = false;      // 画布平移模式（仅用于屏蔽选中；位移由宿主完成）
   var interactMode = false; // 交互模式：完全不拦截事件，让原型自身脚本照常运行
-
-  function selKey(el) { return makeSelector(el) + '|style'; }
 
   function makeSelector(el) {
     if (!el || el.nodeType !== 1) return '';
@@ -263,6 +260,55 @@
     overlay.style.height = r.height + 'px';
   }
 
+  // 面板使用 offsetParent 内容坐标，滚动和边框不应改变显示的位置。
+  function renderedPosition(el) {
+    var rect = el.getBoundingClientRect(), parent = el.offsetParent;
+    if (!parent) return { x: rect.left + (window.scrollX || 0), y: rect.top + (window.scrollY || 0) };
+    var parentRect = parent.getBoundingClientRect(), matrix = viewportToParentMatrix(el, parent);
+    if (!matrix.valid) return null;
+    var dx = rect.left - parentRect.left, dy = rect.top - parentRect.top;
+    var x = matrix.a * dx + matrix.c * dy, y = matrix.b * dx + matrix.d * dy;
+    if (Math.abs(matrix.b) > 1e-8 || Math.abs(matrix.c) > 1e-8 || matrix.a < 0 || matrix.d < 0) {
+      // 旋转、倾斜或翻转后，视口包围盒的左上角可能并非元素原来的左上角。
+      var parentForward = invertMatrix(matrix);
+      var elementForward = invertMatrix(viewportToParentMatrix(el, el));
+      if (!elementForward) return null;
+      var parentCorner = boxCorner(parent, parentForward);
+      var elementCorner = boxCorner(el, elementForward);
+      dx += parentCorner.x - elementCorner.x;
+      dy += parentCorner.y - elementCorner.y;
+      var localCorner = boxCorner(el, {
+        a: matrix.a * elementForward.a + matrix.c * elementForward.b,
+        b: matrix.b * elementForward.a + matrix.d * elementForward.b,
+        c: matrix.a * elementForward.c + matrix.c * elementForward.d,
+        d: matrix.b * elementForward.c + matrix.d * elementForward.d
+      });
+      x = matrix.a * dx + matrix.c * dy + localCorner.x;
+      y = matrix.b * dx + matrix.d * dy + localCorner.y;
+    }
+    return { x: x - parent.clientLeft + parent.scrollLeft, y: y - parent.clientTop + parent.scrollTop };
+  }
+  function invertMatrix(matrix) {
+    if (!matrix.valid) return null;
+    var det = matrix.a * matrix.d - matrix.b * matrix.c;
+    return { a: matrix.d / det, b: -matrix.b / det, c: -matrix.c / det, d: matrix.a / det };
+  }
+  function boxCorner(el, matrix) {
+    var w = el.offsetWidth, h = el.offsetHeight;
+    if (!Number.isFinite(w) || !Number.isFinite(h)) {
+      var box = el.getBBox && el.getBBox();
+      w = box ? box.width : 0;
+      h = box ? box.height : 0;
+    }
+    return { x: Math.min(0, matrix.a * w) + Math.min(0, matrix.c * h),
+      y: Math.min(0, matrix.b * w) + Math.min(0, matrix.d * h) };
+  }
+  function notifyPosition() {
+    if (!selected || !document.body.contains(selected)) return;
+    var position = renderedPosition(selected);
+    if (position) ipcRenderer.sendToHost('pe-position', { selector: makeSelector(selected), x: position.x, y: position.y }, guestSession);
+  }
+
   function canEditComponentOptions(el) {
     return el.getAttribute('data-pe-kind') === 'select' &&
       Array.prototype.every.call(el.children, function (child) {
@@ -282,6 +328,10 @@
       result.options = Array.prototype.map.call(el.options, function (o) { return { label: o.textContent, value: o.value, disabled: o.disabled, selected: o.defaultSelected }; });
     }
     return result;
+  }
+
+  function isReplacedElement(el) {
+    return /^(IMG|INPUT|TEXTAREA|SELECT|VIDEO|CANVAS|IFRAME|OBJECT|EMBED)$/.test(el.tagName);
   }
 
   function readInteraction(el) {
@@ -329,6 +379,9 @@
         imageSrc: el.tagName.toLowerCase() === 'img' ? (el.getAttribute('src') || '') : '',
         interaction: readInteraction(el),
         component: describeComponent(el, cs),
+        position: renderedPosition(el),
+        // 普通行内元素不接受 width/height；替换元素仍可设置尺寸。
+        sizeEditable: cs.display !== 'inline' || isReplacedElement(el),
         font: {
           family: cs.fontFamily, size: cs.fontSize, weight: cs.fontWeight,
           style: cs.fontStyle, decoration: cs.textDecorationLine || cs.textDecoration,
@@ -412,25 +465,23 @@
       if (direction === 'middle') dy = (bounds.top + bounds.bottom - r.top - r.bottom) / 2;
       if (direction === 'bottom') dy = bounds.bottom - r.bottom;
       if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
-      var delta = parentDelta(item, dx, dy);
-      if (!delta) { invalidTransform = true; return; }
-      // 计算样式反映 !important 等层叠结果，避免恢复已被覆盖的内联变换。
-      var old = window.getComputedStyle(item).transform || '';
-      if (old === 'none') old = '';
-      var transform = 'translate(' + Number(delta.x.toFixed(3)) + 'px, ' + Number(delta.y.toFixed(3)) + 'px)' + (old ? ' ' + old : '');
-      adjustments.push({ item: item, transform: transform });
+      var matrix = viewportToParentMatrix(item);
+      if (!matrix.valid) { invalidTransform = true; return; }
+      var state = translateState(item);
+      adjustments.push({ item: item, important: state.important, translate: movedTranslate({ base: state.base, parentInverse: matrix }, dx, dy) });
     });
     if (invalidTransform) {
       ipcRenderer.sendToHost('pe-status', '部分元件的变换无法换算，未执行对齐', guestSession);
       return;
     }
     adjustments.forEach(function (entry) {
-      entry.item.style.setProperty('transform', entry.transform, 'important');
-      patches.push({ type: 'style', selector: makeSelector(entry.item), css: { transform: entry.transform }, important: true });
+      setTranslate(entry.item, entry.translate, entry.important);
+      patches.push(translatePatch(makeSelector(entry.item), entry.translate, entry.important));
     });
     if (!patches.length) return;
     emit({ id: uid(), type: 'batch', patches: patches, hint: '对齐元件' });
     refreshOverlay();
+    notifyPosition();
   }
 
   // ---------- 多选尺寸与等距分布 ----------
@@ -487,15 +538,15 @@
       }
       entries.forEach(function (entry) {
         if (!entry.delta) return;
-        var old = window.getComputedStyle(entry.item).transform || '';
-        if (old === 'none') old = '';
-        var transform = 'translate(' + Number(entry.delta.x.toFixed(3)) + 'px, ' + Number(entry.delta.y.toFixed(3)) + 'px)' + (old ? ' ' + old : '');
-        entry.item.style.setProperty('transform', transform, 'important');
-        patches.push({ type: 'style', selector: makeSelector(entry.item), css: { transform: transform }, important: true });
+        var state = translateState(entry.item), base = state.base;
+        var translate = [addTranslate(base[0], entry.delta.x), addTranslate(base[1], entry.delta.y)].concat(base.slice(2)).join(' ');
+        setTranslate(entry.item, translate, state.important);
+        patches.push(translatePatch(makeSelector(entry.item), translate, state.important));
       });
     }
     if (patches.length) emit({ id: uid(), type: 'batch', patches: patches, hint: dimension ? '统一尺寸' : '等距分布' });
     refreshOverlay();
+    notifyPosition();
   }
 
   // ---------- 文字编辑 ----------
@@ -642,11 +693,60 @@
       y: nearest([rect.top + dy, rect.top + rect.height / 2 + dy, rect.bottom + dy], targets.y.concat(manual.y || []))
     };
   }
-  function baseTransform(el) {
-    var transform = window.getComputedStyle(el).transform || el.style.transform;
-    return transform && transform !== 'none' ? transform : '';
+  // 将已有 translate 拆成分量，括号内的空格属于 calc()/var() 表达式。
+  function translateParts(value) {
+    if (!value || value === 'none') return ['0px', '0px'];
+    var parts = [], depth = 0, token = '';
+    Array.prototype.forEach.call(value.trim(), function (char) {
+      if (/\s/.test(char) && depth === 0) {
+        if (token) { parts.push(token); token = ''; }
+      } else {
+        if (char === '(') depth++;
+        if (char === ')') depth--;
+        token += char;
+      }
+    });
+    if (token) parts.push(token);
+    if (parts.length === 1) parts.push('0px');
+    return parts;
   }
-  // CSS 独立 rotate/scale 位于 transform 之前，位移需同时逆变换这些属性。
+  function translateState(el) {
+    var inline = el.style.getPropertyValue('translate'), priority = el.style.getPropertyPriority('translate');
+    var computed = window.getComputedStyle(el).translate || '';
+    // 原型的 translate !important 会压过普通内联样式；只对这种情况提升 translate 的优先级。
+    el.style.setProperty('translate', '123456.789px 98765.432px');
+    var normal = window.getComputedStyle(el).translate || '';
+    el.style.setProperty('translate', '123456.789px 98765.432px', 'important');
+    var forced = window.getComputedStyle(el).translate || '';
+    if (inline) el.style.setProperty('translate', inline, priority); else el.style.removeProperty('translate');
+    var important = normal !== forced;
+    // 当内联值本来被覆盖时以真实生效值为基准，避免首次拖动跳位。
+    // var() 可能展开成两个分量；使用计算值再叠加，避免生成无效的 calc(var(...))。
+    var base = important || /\bvar\s*\(/i.test(inline) ? computed : (inline || computed);
+    return { base: translateParts(base), important: important };
+  }
+  function setTranslate(el, value, important) {
+    el.style.setProperty('translate', value, important ? 'important' : '');
+  }
+  function translatePatch(selector, value, important) {
+    var patch = { type: 'style', selector: selector, css: { translate: value } };
+    if (important) patch.important = true;
+    return patch;
+  }
+  function addTranslate(base, delta) {
+    var amount = Math.round(delta * 1000) / 1000;
+    if (!amount) return base;
+    if (/^-?(?:\d+\.?\d*|\.\d+)px$/i.test(base) || base === '0') {
+      return (Math.round((parseFloat(base) + amount) * 1000) / 1000) + 'px';
+    }
+    return 'calc(' + base + (amount < 0 ? ' - ' : ' + ') + Math.abs(amount) + 'px)';
+  }
+  function movedTranslate(dragState, dx, dy) {
+    var m = dragState.parentInverse, base = dragState.base;
+    var x = m.a * dx + m.c * dy, y = m.b * dx + m.d * dy;
+    return [addTranslate(base[0], x), addTranslate(base[1], y)].concat(base.slice(2)).join(' ');
+  }
+  // 祖先的独立 rotate/scale 参与父坐标换算。
   function individualMatrix(style) {
     var rotation = String(style.rotate || 'none').trim(), scale = String(style.scale || 'none').trim();
     var angle = 0, sx = 1, sy = 1;
@@ -666,18 +766,30 @@
     return { a: cos * sx, b: sin * sx, c: -sin * sy, d: cos * sy };
   }
   // 指针位移是视口坐标；祖先若被缩放或旋转，先转换回元件父坐标系。
-  function viewportToParentMatrix(el) {
+  function viewportToParentMatrix(el, parent) {
     var a = 1, b = 0, c = 0, d = 1;
     var supported = true;
+    // SVG 内部视口及普通行内盒子的变换不能套用 HTML 父级矩阵。
+    var ownStyle = window.getComputedStyle(el);
+    if (!parent && (el.ownerSVGElement || (ownStyle.display === 'inline' && !isReplacedElement(el)) || ownStyle.display === 'contents')) {
+      return { a: 1, b: 0, c: 0, d: 1, valid: false };
+    }
+    if (!parent && ownStyle.perspective && ownStyle.perspective !== 'none') {
+      return { a: 1, b: 0, c: 0, d: 1, valid: false };
+    }
     function zoomFactor(style) {
       var value = String(style.zoom || ''), factor = parseFloat(value);
       if (value.indexOf('%') >= 0) factor /= 100;
       return Number.isFinite(factor) && factor > 0 ? factor : 1;
     }
-    var node = el.parentElement;
+    var node = parent || el.parentElement;
     while (node) {
       var style = window.getComputedStyle(node), raw = style.transform;
       var ma = 1, mb = 0, mc = 0, md = 1;
+      if (style.perspective && style.perspective !== 'none') supported = false;
+      // 普通行内元素和 display:contents 的 transform 不作用于后代。
+      var ignoredTransform = (style.display === 'inline' && !isReplacedElement(node)) || style.display === 'contents';
+      if (ignoredTransform) raw = 'none';
       if (raw && raw !== 'none') {
         try {
           var Matrix = window.DOMMatrixReadOnly || window.DOMMatrix;
@@ -690,7 +802,7 @@
           }
         } catch (e) { supported = false; }
       }
-      var individual = individualMatrix(style);
+      var individual = ignoredTransform ? { a: 1, b: 0, c: 0, d: 1 } : individualMatrix(style);
       if (!individual) supported = false;
       else {
         var ta = individual.a * ma + individual.c * mb, tb = individual.b * ma + individual.d * mb;
@@ -704,22 +816,12 @@
       a = na; b = nb; c = nc; d = nd;
       node = node.parentElement;
     }
-    var ownStyle = window.getComputedStyle(el), own = individualMatrix(ownStyle), ownZoom = zoomFactor(ownStyle);
-    if (!own) supported = false;
-    else {
-      var oa = a * own.a + c * own.b, ob = b * own.a + d * own.b;
-      var oc = a * own.c + c * own.d, od = b * own.c + d * own.d;
-      a = oa; b = ob; c = oc; d = od;
-    }
+    // 独立 translate 在元件自身 rotate/scale 之前生效，无需逆变换自身旋转和缩放。
+    var ownZoom = parent ? 1 : zoomFactor(ownStyle);
     a *= ownZoom; b *= ownZoom; c *= ownZoom; d *= ownZoom;
     var det = a * d - b * c;
     if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return { a: 1, b: 0, c: 0, d: 1, valid: false };
     return { a: d / det, b: -b / det, c: -c / det, d: a / det, valid: supported };
-  }
-  function movedTransform(dragState, dx, dy) {
-    var m = dragState.parentInverse;
-    var local = { x: m.a * dx + m.c * dy, y: m.b * dx + m.d * dy };
-    return 'translate(' + local.x + 'px,' + local.y + 'px)' + (dragState.base ? ' ' + dragState.base : '');
   }
   function startDrag(e, handle) {
     if (!selected || editing || e.button !== 0) return;
@@ -734,9 +836,12 @@
     if (!items.length || items.length !== selectedItems.length) return;
     e.preventDefault(); e.stopPropagation();
     var r = selected.getBoundingClientRect();
-    var group = items.map(function (item) { return { el: item, selector: makeSelector(item), base: baseTransform(item), parentInverse: viewportToParentMatrix(item), rect: item.getBoundingClientRect() }; });
+    var group = items.map(function (item) {
+      var state = translateState(item);
+      return { el: item, selector: makeSelector(item), base: state.base, important: state.important, parentInverse: viewportToParentMatrix(item), rect: item.getBoundingClientRect() };
+    });
     if (group.some(function (item) { return !item.parentInverse.valid; })) {
-      ipcRenderer.sendToHost('pe-status', '包含不支持的三维或退化变换，无法安全拖动', guestSession); return;
+      ipcRenderer.sendToHost('pe-status', '包含不支持位移的行内或 SVG 元件、三维或退化变换，无法安全拖动', guestSession); return;
     }
     if (group.length > 1) {
       var left = Math.min.apply(null, group.map(function (item) { return item.rect.left; }));
@@ -749,7 +854,8 @@
       handle: handle, sx: e.clientX, sy: e.clientY,
       left: r.left, top: r.top, width: r.width, height: r.height,
       el: selected, group: group,
-      base: baseTransform(selected),
+      base: group[group.length - 1].base,
+      important: group[group.length - 1].important,
       parentInverse: viewportToParentMatrix(selected),
       snapTargets: handle === 'move' && snapEnabled ? snapTargets(selected) : null,
       dx: 0, dy: 0, w: r.width, h: r.height,
@@ -772,19 +878,20 @@
         drawSnapGuides(result);
       } else clearSnapGuides();
       drag.dx = dx; drag.dy = dy;
-      drag.group.forEach(function (item) { item.el.style.setProperty('transform', movedTransform(item, dx, dy), 'important'); });
+      drag.group.forEach(function (item) { setTranslate(item.el, movedTranslate(item, dx, dy), item.important); });
     } else {
       var h = drag.handle, nw = drag.w, nh = drag.h, nl = 0, nt = 0;
       if (h.indexOf('e') > -1) nw = Math.max(12, drag.width + dx);
       if (h.indexOf('s') > -1) nh = Math.max(12, drag.height + dy);
-      if (h.indexOf('w') > -1) { nw = Math.max(12, drag.width - dx); nl = dx; }
-      if (h.indexOf('n') > -1) { nh = Math.max(12, drag.height - dy); nt = dy; }
+      if (h.indexOf('w') > -1) { nw = Math.max(12, drag.width - dx); nl = drag.width - nw; }
+      if (h.indexOf('n') > -1) { nh = Math.max(12, drag.height - dy); nt = drag.height - nh; }
       drag.w = nw; drag.h = nh;
       drag.el.style.width = nw + 'px';
       drag.el.style.height = nh + 'px';
-      if (nl || nt) drag.el.style.transform = (drag.base ? drag.base + ' ' : '') + 'translate(' + nl + 'px,' + nt + 'px)';
+      if (h.indexOf('w') > -1 || h.indexOf('n') > -1) setTranslate(drag.el, movedTranslate(drag, nl, nt), drag.important);
     }
     refreshOverlay();
+    notifyPosition();
   }
   function onDragEnd(e) {
     if (!drag) return;
@@ -798,10 +905,9 @@
     setTimeout(function () { suppressDragClick = false; }, 0);
     var css = {};
     if (d.handle === 'move') {
-      css.transform = movedTransform(d, d.dx, d.dy);
-      current[selKey(d.el)] = d.dx + ',' + d.dy;
+      css.translate = movedTranslate(d, d.dx, d.dy);
       if (d.group.length > 1) {
-        emit({ id: uid(), type: 'batch', hint: '移动多个元件', patches: d.group.map(function (item) { return { type: 'style', selector: item.selector, css: { transform: movedTransform(item, d.dx, d.dy) }, important: true }; }) });
+        emit({ id: uid(), type: 'batch', hint: '移动多个元件', patches: d.group.map(function (item) { return translatePatch(item.selector, movedTranslate(item, d.dx, d.dy), item.important); }) });
         refreshOverlay();
         return;
       }
@@ -809,10 +915,20 @@
       css.width = d.w + 'px'; css.height = d.h + 'px';
       var nl = d.handle.indexOf('w') > -1 ? (d.w - d.width) : 0;
       var nt = d.handle.indexOf('n') > -1 ? (d.h - d.height) : 0;
-      if (nl || nt) css.transform = (d.base ? d.base + ' ' : '') + 'translate(' + (-nl) + 'px,' + (-nt) + 'px)';
+      if (d.handle.indexOf('w') > -1 || d.handle.indexOf('n') > -1) css.translate = movedTranslate(d, -nl, -nt);
     }
-    emit({ id: uid(), type: 'style', selector: makeSelector(d.el), css: css, important: d.handle === 'move', hint: hint(d.el) });
+    if (d.important && d.handle !== 'move' && css.translate) {
+      var translate = css.translate; delete css.translate;
+      emit({ id: uid(), type: 'batch', hint: hint(d.el), patches: [
+        { type: 'style', selector: makeSelector(d.el), css: css }, translatePatch(makeSelector(d.el), translate, true)
+      ] });
+    } else {
+      var patch = { id: uid(), type: 'style', selector: makeSelector(d.el), css: css, hint: hint(d.el) };
+      if (d.important && d.handle === 'move') patch.important = true;
+      emit(patch);
+    }
     refreshOverlay();
+    notifyPosition();
   }
 
   // ---------- Ctrl + 左键长按复制 ----------
@@ -826,12 +942,9 @@
     if (p.clone) {
       if (p.clone.classList) p.clone.classList.remove('pe-copying');
       if (p.dx || p.dy) {
-        var transform = (p.base || '') + ' translate(' + p.dx + 'px,' + p.dy + 'px)';
-        p.clone.style.setProperty('transform', transform, 'important');
-        emit({
-          id: uid(), type: 'style', selector: makeSelector(p.clone),
-          css: { transform: transform }, hint: '移动副本：' + hint(p.clone)
-        });
+        var translate = movedTranslate(p, p.dx, p.dy);
+        setTranslate(p.clone, translate, p.important);
+        emit(Object.assign({ id: uid(), hint: '移动副本：' + hint(p.clone) }, translatePatch(makeSelector(p.clone), translate, p.important)));
       }
       ipcRenderer.sendToHost('pe-status',
         (p.dx || p.dy ? '已复制并移动元件：' : '已复制元件：') + hint(p.clone), guestSession);
@@ -850,13 +963,15 @@
     clone.setAttribute('data-pe-insert', id);
     // 复制 id 会造成 DOM 里出现重复 id；改名后原 id 的样式仍生效，也不破坏宿主选择器。
     if (clone.id) clone.id = clone.id + '-copy-' + id.slice(1);
-    // 保留元素已有的内联变换（拖拽/缩放结果），再向右下错开，视觉上能看出复制成功。
-    var transform = (el.style.transform ? el.style.transform + ' ' : '') + 'translate(18px,18px)';
-    clone.style.setProperty('transform', transform, 'important');
     // index 按"尚未插入副本"时的 childNodes 计算，重放运行时会先移除旧副本再按同一 index 插入。
     var index = Array.prototype.indexOf.call(parent.childNodes, el) + 1;
     var parentSelector = parent === document.body ? 'body' : makeSelector(parent);
     parent.insertBefore(clone, el.nextSibling);
+    var matrix = viewportToParentMatrix(clone);
+    if (!matrix.valid) { clone.remove(); ipcRenderer.sendToHost('pe-status', '元件的变换无法换算，无法复制', guestSession); return null; }
+    // 使用独立位移保留原型的 transform 样式和动画。
+    var state = translateState(clone);
+    setTranslate(clone, movedTranslate({ base: state.base, parentInverse: matrix }, 18, 18), state.important);
     emit({
       id: id,
       type: 'insert',
@@ -891,7 +1006,10 @@
         // 长按到达后先生成副本并保持按压状态，后续拖动直接摆放这个副本。
         p.clone = duplicateSelected(p.el);
         if (p.clone) {
-          p.base = p.clone.style.transform || '';
+          var state = translateState(p.clone);
+          p.base = state.base;
+          p.important = state.important;
+          p.parentInverse = viewportToParentMatrix(p.clone);
           p.dragging = true;
           if (p.clone.classList) p.clone.classList.add('pe-copying');
         }
@@ -913,9 +1031,9 @@
     copyPress.dx = dx;
     copyPress.dy = dy;
     // base 已含初始 18px 错开；这里叠加指针位移，松开鼠标才落补丁。
-    copyPress.clone.style.setProperty('transform',
-      (copyPress.base || '') + ' translate(' + dx + 'px,' + dy + 'px)', 'important');
+    setTranslate(copyPress.clone, movedTranslate(copyPress, dx, dy), copyPress.important);
     refreshOverlay();
+    notifyPosition();
   }
 
   // Ctrl + 滚轮：交给宿主缩放整个画布，避免原型页面自身滚动。
@@ -950,20 +1068,62 @@
     var changes = items.map(function (el) {
       var matrix = viewportToParentMatrix(el);
       if (!matrix.valid) return null;
-      return { el: el, selector: makeSelector(el), transform: movedTransform({ base: baseTransform(el), parentInverse: matrix }, dx, dy) };
+      var state = translateState(el);
+      return { el: el, selector: makeSelector(el), important: state.important, translate: movedTranslate({ base: state.base, parentInverse: matrix }, dx, dy) };
     });
-    if (changes.some(function (item) { return !item; })) return;
-    changes.forEach(function (item) { item.el.style.setProperty('transform', item.transform, 'important'); });
-    var patches = changes.map(function (item) { return { type: 'style', selector: item.selector, css: { transform: item.transform }, important: true }; });
+    if (changes.some(function (item) { return !item; })) {
+      ipcRenderer.sendToHost('pe-status', '包含不支持位移的行内或 SVG 元件、三维或退化变换，无法微调', guestSession); return;
+    }
+    changes.forEach(function (item) { setTranslate(item.el, item.translate, item.important); });
+    var patches = changes.map(function (item) { return translatePatch(item.selector, item.translate, item.important); });
     emit(patches.length === 1 ? Object.assign({ id: uid(), hint: '微调元件' }, patches[0]) : { id: uid(), type: 'batch', patches: patches, hint: '微调多个元件' });
     refreshOverlay();
+    notifyPosition();
+  }
+  function applyPositionCommand(cmd) {
+    var target;
+    try { target = cmd.selector ? document.querySelector(cmd.selector) : selected; } catch (e) { target = null; }
+    var selectors = Array.isArray(cmd.selectors) && cmd.selectors.length > 1 ? cmd.selectors : [cmd.selector];
+    var items = selectors.map(function (selector) {
+      try { return selector ? document.querySelector(selector) : target; } catch (e) { return null; }
+    });
+    if (!target || !document.body.contains(target) || (cmd.axis !== 'x' && cmd.axis !== 'y') || !Number.isFinite(cmd.value) ||
+        items.indexOf(target) < 0 || items.some(function (el, index) {
+          return !el || el === document.body || !document.body.contains(el) || items.indexOf(el) !== index || isLayerLocked(el) || isLayerHidden(el);
+        })) return false;
+    var position = renderedPosition(target), offsetParent = target.offsetParent;
+    var offsetMatrix = offsetParent ? viewportToParentMatrix(target, offsetParent) : { a: 1, b: 0, c: 0, d: 1, valid: true };
+    if (!position || !offsetMatrix.valid) return false;
+    var change = cmd.value - position[cmd.axis];
+    var x = cmd.axis === 'x' ? change : 0, y = cmd.axis === 'y' ? change : 0;
+    // 面板是 offsetParent 坐标；先反算视口位移，再分别换算各元件的父坐标。
+    var forward = invertMatrix(offsetMatrix);
+    var dx = forward.a * x + forward.c * y;
+    var dy = forward.b * x + forward.d * y;
+    var changes = items.map(function (el) {
+      var matrix = viewportToParentMatrix(el);
+      if (!matrix.valid) return null;
+      var state = translateState(el);
+      return { el: el, selector: makeSelector(el), important: state.important, translate: movedTranslate({ base: state.base, parentInverse: matrix }, dx, dy) };
+    });
+    if (changes.some(function (item) { return !item; })) return false;
+    var patches = changes.map(function (item) {
+      setTranslate(item.el, item.translate, item.important);
+      return translatePatch(item.selector, item.translate, item.important);
+    });
+    var patch = patches.length === 1 ? Object.assign({ id: uid(), hint: hint(target) }, patches[0]) :
+      { id: uid(), type: 'batch', patches: patches, hint: '移动多个元件' };
+    patch.liveGroup = cmd.liveGroup; patch.liveRequest = cmd.liveRequest;
+    emit(patch);
+    refreshOverlay(); notifyPosition();
+    return true;
   }
   var copiedElements = [];
   function copySelection() {
     var items = editableSelection();
     if (!items.length || items.length !== selectedItems.length) return;
     copiedElements = items.map(function (el) {
-      return { parentSelector: el.parentElement === document.body ? 'body' : makeSelector(el.parentElement), html: el.outerHTML, transform: baseTransform(el) };
+      return { parentSelector: el.parentElement === document.body ? 'body' : makeSelector(el.parentElement), html: el.outerHTML };
     });
     ipcRenderer.sendToHost('pe-clipboard', copiedElements, guestSession);
     ipcRenderer.sendToHost('pe-status', '已复制 ' + copiedElements.length + ' 个元件', guestSession);
@@ -978,7 +1138,7 @@
       var clone = wrap.firstElementChild;
       if (!clone) return null;
       var id = uid();
-      return { parent: parent, node: clone, id: id, parentSelector: entry.parentSelector, transform: entry.transform };
+      return { parent: parent, node: clone, id: id, parentSelector: entry.parentSelector };
     });
     if (entries.some(function (entry) { return !entry; })) {
       ipcRenderer.sendToHost('pe-status', '粘贴位置已失效或锁定，请重新复制元件', guestSession); return;
@@ -992,7 +1152,6 @@
         if (node.id) { var old = node.id; node.id = old + '-copy-' + entry.id.slice(1); ids[old] = node.id; }
       });
       entry.node.setAttribute('data-pe-insert', entry.id);
-      entry.node.style.setProperty('transform', 'translate(18px,18px)' + (entry.transform ? ' ' + entry.transform : ''), 'important');
     });
     entries.forEach(function (entry) {
       [entry.node].concat(Array.prototype.slice.call(entry.node.querySelectorAll('*'))).forEach(function (node) {
@@ -1005,9 +1164,16 @@
         });
       });
     });
+    // 先检查所有副本的父变换，失败时撤回临时插入，避免只粘贴一部分。
+    entries.forEach(function (entry) { entry.parent.appendChild(entry.node); entry.matrix = viewportToParentMatrix(entry.node); });
+    if (entries.some(function (entry) { return !entry.matrix.valid; })) {
+      entries.forEach(function (entry) { entry.node.remove(); });
+      ipcRenderer.sendToHost('pe-status', '元件的变换无法换算，无法粘贴', guestSession); return;
+    }
     var patches = entries.map(function (entry) {
-      var index = entry.parent.childNodes.length;
-      entry.parent.appendChild(entry.node);
+      var index = Array.prototype.indexOf.call(entry.parent.childNodes, entry.node);
+      var state = translateState(entry.node);
+      setTranslate(entry.node, movedTranslate({ base: state.base, parentInverse: entry.matrix }, 18, 18), state.important);
       return { id: entry.id, type: 'insert', parentSelector: entry.parentSelector, index: index, html: entry.node.outerHTML, hint: '粘贴元件' };
     });
     emit(patches.length === 1 ? patches[0] : { id: uid(), type: 'batch', patches: patches, hint: '粘贴多个元件' });
@@ -1596,6 +1762,12 @@
           refreshOverlay();
         } else if (cmd.liveRequest) ipcRenderer.sendToHost('pe-live-failed', cmd.liveRequest, guestSession);
         break;
+      case 'applyPosition':
+        if (!applyPositionCommand(cmd)) {
+          ipcRenderer.sendToHost('pe-status', '元件位置或父级变换无法换算', guestSession);
+          if (cmd.liveRequest) ipcRenderer.sendToHost('pe-live-failed', cmd.liveRequest, guestSession);
+        }
+        break;
       case 'applyStyle':
         var styleTarget = cmd.selector ? document.querySelector(cmd.selector) : selected;
         if (styleTarget && cmd.css && Array.isArray(cmd.selectors) && cmd.selectors.length > 1) {
@@ -1669,6 +1841,7 @@
         select(restored[restored.length - 1] || null, true);
       }
       if (Array.isArray(event.detail) && event.detail.length) ipcRenderer.sendToHost('pe-status', '原型重绘后有 ' + event.detail.length + ' 项修改目标失效或不唯一，请保存前检查', guestSession);
+      notifyPosition();
     });
     document.addEventListener('mousedown', onMouseDownCapture, true);
     document.addEventListener('mousemove', onCopyPressMove, true);
@@ -1685,8 +1858,10 @@
     document.addEventListener('mouseout', onMouseOut, true);
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('scroll', refreshOverlay, true);
+    document.addEventListener('scroll', notifyPosition, true);
     document.addEventListener('scroll', invalidateSnapOnScroll, true);
     window.addEventListener('resize', refreshOverlay);
+    window.addEventListener('resize', notifyPosition);
     window.addEventListener('resize', renderLayoutVisuals);
     overlay.addEventListener('mousedown', function (e) {
       var h = e.target.getAttribute && e.target.getAttribute('data-h');
