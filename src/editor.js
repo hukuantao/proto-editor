@@ -107,6 +107,42 @@
   panLayer.className = 'pan-layer';
   var panOffset = { x: 0, y: 0 };
   var panDrag = null;
+  var temporarySpace = false, temporaryMiddle = false;
+
+  function updatePanLayer() {
+    panLayer.style.display = (mode === 'pan' || (mode === 'edit' && (temporarySpace || temporaryMiddle))) ? 'block' : 'none';
+  }
+  function stopTemporaryPan() {
+    temporarySpace = false; temporaryMiddle = false; panDrag = null;
+    panLayer.classList.remove('dragging');
+    updatePanLayer();
+    send({ cmd: 'temporary-pan-end', release: true });
+  }
+  function inputFocused(target) {
+    return !!(target && target.closest && target.closest('input,textarea,select,button,[contenteditable]:not([contenteditable="false"])'));
+  }
+  function beginPan(x, y, button) {
+    panDrag = { sx: x, sy: y, ox: panOffset.x, oy: panOffset.y, button: button };
+    panLayer.classList.add('dragging');
+  }
+  function temporaryPanMessage(data) {
+    if (!data || mode !== 'edit' || !state.path) return;
+    if (data.phase === 'cancel') stopTemporaryPan();
+    else if (data.phase === 'space-down') { temporarySpace = true; updatePanLayer(); }
+    else if (data.phase === 'space-up') { temporarySpace = false; if (!temporaryMiddle) stopTemporaryPan(); }
+    else if (data.phase === 'start' && (data.button === 1 || (data.button === 0 && temporarySpace)) && Number.isFinite(data.x) && Number.isFinite(data.y)) {
+      var rect = wv.getBoundingClientRect();
+      temporaryMiddle = data.button === 1; updatePanLayer();
+      beginPan(rect.left + data.x * state.zoom, rect.top + data.y * state.zoom, data.button);
+    } else if (data.phase === 'move' && panDrag && (temporaryMiddle || temporarySpace)) {
+      var viewRect = wv.getBoundingClientRect();
+      panOffset.x = panDrag.ox + viewRect.left + data.x * state.zoom - panDrag.sx;
+      panOffset.y = panDrag.oy + viewRect.top + data.y * state.zoom - panDrag.sy;
+      applyPan();
+    } else if (data.phase === 'end' && panDrag && (temporaryMiddle || temporarySpace)) {
+      temporaryMiddle = false; panDrag = null; panLayer.classList.remove('dragging'); updatePanLayer();
+    }
+  }
 
   function applyPan() {
     // 用 left/top 定位而不是 CSS transform：webview 是独立合成的客户层，
@@ -122,9 +158,13 @@
   }
 
   panLayer.addEventListener('mousedown', function (e) {
-    panDrag = { sx: e.clientX, sy: e.clientY, ox: panOffset.x, oy: panOffset.y };
-    panLayer.classList.add('dragging');
+    if (mode !== 'pan' && !(temporarySpace && e.button === 0) && e.button !== 1) return;
+    beginPan(e.clientX, e.clientY, e.button);
     e.preventDefault();
+  });
+  $('canvas').addEventListener('mousedown', function (e) {
+    if (mode !== 'edit' || e.button !== 1 || e.target !== $('canvas')) return;
+    temporaryMiddle = true; updatePanLayer(); beginPan(e.clientX, e.clientY, 1); e.preventDefault();
   });
   window.addEventListener('mousemove', function (e) {
     if (!panDrag) return;
@@ -136,7 +176,18 @@
     if (!panDrag) return;
     panDrag = null;
     panLayer.classList.remove('dragging');
+    if (temporaryMiddle) { temporaryMiddle = false; updatePanLayer(); }
+    send({ cmd: 'temporary-pan-end', release: false });
   });
+  window.addEventListener('keydown', function (e) {
+    if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.altKey || e.metaKey || mode !== 'edit' || !state.path || inputFocused(e.target)) return;
+    temporarySpace = true; updatePanLayer(); e.preventDefault();
+  }, true);
+  window.addEventListener('keyup', function (e) {
+    if (e.code !== 'Space' || !temporarySpace) return;
+    temporarySpace = false; if (!temporaryMiddle) stopTemporaryPan(); e.preventDefault();
+  }, true);
+  window.addEventListener('blur', function () { if (temporarySpace || temporaryMiddle) stopTemporaryPan(); });
 
   $('canvas').appendChild(stage);
   $('canvas').appendChild(panLayer);
@@ -791,6 +842,9 @@
       showSelection(d);
     } else if (ch === 'pe-position') {
       updatePosition(d);
+    } else if (ch === 'pe-ancestors' && state.selected && d && d.selector === state.selected.selector) {
+      state.selected.ancestors = d.ancestors;
+      renderBreadcrumb(state.selected);
     } else if (ch === 'pe-interaction-target') {
       if (interactionControls) interactionControls.picked(d);
     } else if (ch === 'pe-placing') {
@@ -805,6 +859,8 @@
       // Ctrl + 滚轮由注入层转发；方向只认 in/out，避免误触发其他缩放。
       if (d === 'in') zoomIn();
       else if (d === 'out') zoomOut();
+    } else if (ch === 'pe-temporary-pan') {
+      temporaryPanMessage(d);
     } else if (ch === 'pe-status') {
       setStatus(String(d || ''));
     }
@@ -853,7 +909,7 @@
     if (interactionControls) interactionControls.show(info);
     if (appearanceControls) appearanceControls.show(info);
     if (!info) { if (colorControls) colorControls.show(null); return; }
-    $('sel-tag').textContent = (info.selectionCount > 1 ? '已选 ' + info.selectionCount + ' 个元件 · ' : '') + info.selector;
+    renderBreadcrumb(info);
     $('prop-text').value = info.text || '';
     textBaseline = $('prop-text').value;
     // X/Y 是渲染位置，宽高仍使用原有样式值。
@@ -885,6 +941,34 @@
   }
 
   // ---------- 属性面板操作 ----------
+  // 祖先节点来自 guest；使用文本节点显示别名，选择器只用于定位和悬浮提示。
+  function renderBreadcrumb(info) {
+    var root = $('sel-tag');
+    root.replaceChildren();
+    if (info.selectionCount > 1) root.appendChild(document.createTextNode('已选 ' + info.selectionCount + ' 个元件 · '));
+    var ancestors = Array.isArray(info.ancestors) ? info.ancestors : [];
+    if (!ancestors.length) { root.appendChild(document.createTextNode(info.selector || '')); return; }
+    function appendItem(container, item) {
+      var button = document.createElement('button');
+      button.type = 'button'; button.textContent = item.label || '元件';
+      button.title = item.selector; button.setAttribute('data-selector', item.selector);
+      button.addEventListener('click', async function () {
+        try { await flushPendingProperties(); } catch (e) { setStatus(e.message); return; }
+        if (mode !== 'edit') setMode('edit');
+        send({ cmd: 'select-ancestor', selector: item.selector });
+      });
+      container.appendChild(button);
+    }
+    var earlier = ancestors.slice(0, -5);
+    if (earlier.length) {
+      var details = document.createElement('details'), summary = document.createElement('summary');
+      summary.textContent = '…'; summary.title = '显示更早的祖先层级'; details.appendChild(summary);
+      earlier.forEach(function (item) { appendItem(details, item); });
+      root.appendChild(details);
+    }
+    ancestors.slice(-5).forEach(function (item) { appendItem(root, item); });
+  }
+
   var textBaseline = '', positionBaseline = {};
   function updatePosition(position) {
     if (!state.selected || !position || position.selector !== state.selected.selector) return;
@@ -1096,7 +1180,8 @@
       btnInteract.setAttribute('aria-pressed', String(interactOn));
     }
     $('canvas').classList.toggle('panning', panOn);
-    panLayer.style.display = panOn ? 'block' : 'none';
+    if (mode !== 'edit') stopTemporaryPan();
+    updatePanLayer();
     // 平移由宿主移动 stage 完成；两个模式都通知 webview：
     // 平移期间屏蔽点击选中；交互期间彻底放行事件给原型。
     send({ cmd: 'pan', on: panOn });
@@ -1596,7 +1681,7 @@
     'pick-browser': doPickBrowser,
     'default-browser': doUseDefaultBrowser,
     'shortcut-settings': function () { openShortcutSettings(); },
-    'cancel-place': function () { send({ cmd: 'cancel-place' }); },
+    'cancel-place': function () { send({ cmd: 'escape' }); },
     'delete': function () { send({ cmd: 'delete' }); },
     help: function () {
       var parts = [];

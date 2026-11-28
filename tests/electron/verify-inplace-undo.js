@@ -123,7 +123,7 @@ app.whenReady().then(async function () {
   await win.webContents.executeJavaScript('document.querySelector("#btn-undo").click()');
   await waitFor('失效逆数据触发重载', () => navigations > 0);
   await waitFor('重载后滚动恢复', () => guest.executeJavaScript('scrollY === 320 && document.querySelector("#panel").scrollTop === 260'));
-  await waitFor('重载后选择恢复', () => win.webContents.executeJavaScript('document.querySelector("#sel-tag").textContent.includes("#item")'));
+  await waitFor('重载后选择恢复', () => win.webContents.executeJavaScript('!!document.querySelector(\'#sel-tag button[data-selector="#item"]\')'));
   assert.equal(await guest.executeJavaScript('document.querySelectorAll(".pe-multi-selected").length'), 2, '重载后应恢复两个选中元件');
   assert.match(await win.webContents.executeJavaScript('document.querySelector("#status").textContent'), /回退|重载|重新加载/);
   console.log('真实 Electron 就地撤销、交互状态、微调合并和保存重放验证通过');

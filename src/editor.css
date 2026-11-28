@@ -366,6 +366,11 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .field > label { display: block; margin-bottom: 6px; font-weight: 650; }
 #appearance-mount .field:not(details) > label:not(:first-child), #appearance-mount details > label:not(:first-of-type) { margin-top: 8px; }
 #appearance-mount details { padding-top: 0; }
+.sel-tag button, .sel-tag summary { display: inline-block; border: 0; padding: 1px 3px; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+.sel-tag > button + button::before { content: '›'; margin-right: 5px; color: var(--muted); }
+.sel-tag details { display: inline-block; position: relative; }
+.sel-tag details[open] { display: inline-flex; flex-wrap: wrap; }
+.sel-tag button:hover, .sel-tag summary:hover { text-decoration: underline; }
 #appearance-mount small { display: block; margin-top: 6px; color: var(--muted); }
 .grid2, .font-grid, .alignment-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .grid2 span, .font-grid label, .component-label, .component-hint, .alignment-hint { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; }

@@ -103,6 +103,8 @@
       selectedItems = remaining;
       select(remaining[remaining.length - 1] || null, true);
     }
+    // 重命名图层时同步刷新面包屑，避免别名停留在旧值。
+    if (selected) ipcRenderer.sendToHost('pe-ancestors', { selector: makeSelector(selected), ancestors: selectionAncestors(selected) }, guestSession);
   }
   function reconcileLayerState() {
     var next = Object.create(null), used = new Set(), bindings = [], rebound = false;
@@ -416,7 +418,8 @@
       '<i class="pe-h pe-nw" data-h="nw"></i><i class="pe-h pe-ne" data-h="ne"></i>' +
       '<i class="pe-h pe-sw" data-h="sw"></i><i class="pe-h pe-se" data-h="se"></i>' +
       '<i class="pe-h pe-n" data-h="n"></i><i class="pe-h pe-s" data-h="s"></i>' +
-      '<i class="pe-h pe-w" data-h="w"></i><i class="pe-h pe-e" data-h="e"></i>';
+      '<i class="pe-h pe-w" data-h="w"></i><i class="pe-h pe-e" data-h="e"></i>' +
+      '<span id="pe-size-label" style="display:none;position:absolute;left:0;top:100%;margin-top:7px;padding:2px 5px;white-space:nowrap;background:#2563a8;color:white;font:11px sans-serif;pointer-events:none;"></span>';
     document.body.appendChild(overlay);
   }
 
@@ -546,6 +549,40 @@
     try { new URL(value, window.location.href); return true; } catch (e) { return false; }
   }
 
+  // 面包屑仅展示可见、可操作的原型元素，选择器仍用于精确定位。
+  function isSelectable(el) {
+    if (!el || el.nodeType !== 1 || !document.body.contains(el) || el === document.documentElement) return false;
+    if (/^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/.test(el.tagName) || (typeof el.id === 'string' && /^pe-/.test(el.id))) return false;
+    if (isLayerLocked(el) || isLayerHidden(el)) return false;
+    var style = window.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  }
+  function selectionAncestors(el) {
+    var result = [];
+    for (var node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (isSelectable(node)) {
+        var selector = makeSelector(node), alias = layerState[selector] && layerState[selector].name;
+        var cls = typeof node.className === 'string' ? node.className.trim().split(/\s+/).filter(function (c) { return c && c.indexOf('pe-') !== 0; })[0] : '';
+        var text = (node.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 18);
+        var label = alias || node.tagName.toLowerCase() + (node.id ? '#' + node.id : cls ? '.' + cls : '') + (text ? ' · ' + text : '');
+        result.unshift({ selector: selector, label: label });
+      }
+      if (node === document.body) break;
+    }
+    return result;
+  }
+  function selectParent() {
+    if (!selected) return;
+    var parent = selected.parentElement;
+    while (parent && parent !== document.documentElement && !isSelectable(parent)) parent = parent.parentElement;
+    if (parent && parent !== document.documentElement) select(parent);
+  }
+  function selectChild() {
+    if (!selected) return;
+    var child = Array.prototype.find.call(selected.children, isSelectable);
+    if (child) select(child);
+  }
+
   function select(el, keepMulti) {
     if (editing) return;
     if (selected !== el) { nudgeGroup = ''; nudgeTime = 0; nudgeKey = ''; }
@@ -572,6 +609,7 @@
       });
       emitSelection({
         selector: makeSelector(el), hint: hint(el), tag: el.tagName.toLowerCase(),
+        ancestors: selectionAncestors(el),
         selectionCount: selectedItems.length, selectors: selectedItems.map(makeSelector),
         text: directText(el),
         backgroundColor: cs.backgroundColor,
@@ -755,9 +793,77 @@
   }
 
   // ---------- 文字编辑 ----------
-  var editbox = null;
+  var editbox = null, inlineEdit = null;
+  function restoreInlineEdit() {
+    if (!inlineEdit) return;
+    var edit = inlineEdit, el = edit.el;
+    // 恢复原始节点和可编辑属性，避免将编辑器状态写进原型补丁。
+    el.replaceChildren.apply(el, edit.nodes);
+    edit.nodes.forEach(function (node, index) { node.nodeValue = edit.values[index]; });
+    if (edit.editable == null) el.removeAttribute('contenteditable');
+    else el.setAttribute('contenteditable', edit.editable);
+    if (edit.whiteSpace) el.style.setProperty('white-space', edit.whiteSpace, edit.whiteSpacePriority);
+    else el.style.removeProperty('white-space');
+    if (!edit.hadStyle && !el.getAttribute('style')) el.removeAttribute('style');
+    inlineEdit = null;
+  }
+  function commitInlineEdit() {
+    if (!inlineEdit) return;
+    var el = inlineEdit.el;
+    var value = typeof el.innerText === 'string' ? el.innerText.replace(/\r\n?/g, '\n') : el.textContent;
+    var previous = inlineEdit.values.join('');
+    el.removeEventListener('paste', pasteInlineText, true);
+    el.removeEventListener('blur', onInlineBlur, true);
+    restoreInlineEdit();
+    editing = false;
+    if (value !== previous && document.body.contains(el)) {
+      beginHistory();
+      setDirectText(el, value);
+      emit({ id: uid(), type: 'text', selector: makeSelector(el), value: value, hint: hint(el) });
+    }
+    if (selected === el && document.body.contains(el)) select(el, true);
+    refreshOverlay();
+  }
+  function pasteInlineText(e) {
+    if (!inlineEdit || !e.clipboardData) return;
+    e.preventDefault(); e.stopPropagation();
+    insertInlineText(e.clipboardData.getData('text/plain'));
+  }
+  function insertInlineText(text) {
+    // 插入纯文本，禁止粘贴 HTML 标签或富文本样式。
+    if (document.execCommand) { document.execCommand('insertText', false, text); return; }
+    var selection = window.getSelection();
+    if (!selection || !selection.rangeCount) return;
+    var range = selection.getRangeAt(0);
+    if (!inlineEdit.el.contains(range.commonAncestorContainer)) return;
+    range.deleteContents();
+    var node = document.createTextNode(text); range.insertNode(node); range.setStartAfter(node); range.collapse(true);
+    selection.removeAllRanges(); selection.addRange(range);
+  }
+  function openInlineEdit(el) {
+    var nodes = Array.prototype.slice.call(el.childNodes);
+    inlineEdit = { el: el, nodes: nodes, values: nodes.map(function (node) { return node.nodeValue; }),
+      editable: el.getAttribute('contenteditable'), whiteSpace: el.style.getPropertyValue('white-space'),
+      whiteSpacePriority: el.style.getPropertyPriority('white-space'), hadStyle: el.hasAttribute('style') };
+    editing = true;
+    el.setAttribute('contenteditable', 'plaintext-only');
+    el.style.setProperty('white-space', 'pre-wrap');
+    el.addEventListener('paste', pasteInlineText, true);
+    el.addEventListener('blur', onInlineBlur, true);
+    el.focus();
+    var selection = window.getSelection();
+    if (selection && document.createRange) {
+      var range = document.createRange(); range.selectNodeContents(el);
+      selection.removeAllRanges(); selection.addRange(range);
+    }
+  }
+  function onInlineBlur() { if (inlineEdit) commitInlineEdit(); }
   function openEditBox() {
     if (!selected) return;
+    // 纯文本元件直接在原位置编辑；含子元素时保留原有弹框。
+    if (Array.prototype.every.call(selected.childNodes, function (node) { return node.nodeType === 3; })) {
+      openInlineEdit(selected); return;
+    }
     var text = directText(selected);
     var r = selected.getBoundingClientRect();
     if (!editbox) {
@@ -784,10 +890,16 @@
     ta.focus(); ta.select();
   }
   function closeEditBox() {
+    if (inlineEdit) {
+      inlineEdit.el.removeEventListener('paste', pasteInlineText, true);
+      inlineEdit.el.removeEventListener('blur', onInlineBlur, true);
+      restoreInlineEdit();
+    }
     editing = false;
     if (editbox) editbox.style.display = 'none';
   }
   function commitEditBox() {
+    if (inlineEdit) { commitInlineEdit(); return; }
     if (!selected || !editbox) return;
     beginHistory();
     var val = editbox.querySelector('textarea').value;
@@ -898,6 +1010,14 @@
       x: nearest([rect.left + dx, rect.left + rect.width / 2 + dx, rect.right + dx], targets.x.concat(manual.x || [])),
       y: nearest([rect.top + dy, rect.top + rect.height / 2 + dy, rect.bottom + dy], targets.y.concat(manual.y || []))
     };
+  }
+  // 缩放只吸附正在移动的边，不能用静止边或中心线替代。
+  function resizeSnap(rect, horizontal, vertical, targets) {
+    var point = { left: rect.x, right: rect.x, top: rect.y, bottom: rect.y, width: 0, height: 0 };
+    var result = calculateSnap(point, 0, 0, targets);
+    if (!horizontal) result.x = null;
+    if (!vertical) result.y = null;
+    return result;
   }
   // 将已有 translate 拆成分量，括号内的空格属于 calc()/var() 表达式。
   function translateParts(value) {
@@ -1043,6 +1163,10 @@
     beginHistory();
     e.preventDefault(); e.stopPropagation();
     var r = selected.getBoundingClientRect();
+    var boxStyle = window.getComputedStyle(selected);
+    var cssWidth = parseFloat(boxStyle.width), cssHeight = parseFloat(boxStyle.height);
+    var scaleWidth = selected.offsetWidth ? r.width / selected.offsetWidth : 1;
+    var scaleHeight = selected.offsetHeight ? r.height / selected.offsetHeight : 1;
     var group = items.map(function (item) {
       var state = translateState(item);
       return { el: item, selector: makeSelector(item), base: state.base, important: state.important, parentInverse: viewportToParentMatrix(item), rect: item.getBoundingClientRect() };
@@ -1063,9 +1187,14 @@
       el: selected, group: group,
       base: group[group.length - 1].base,
       important: group[group.length - 1].important,
+      inlineTranslate: selected.style.getPropertyValue('translate'),
+      inlineTranslatePriority: selected.style.getPropertyPriority('translate'),
       parentInverse: viewportToParentMatrix(selected),
-      snapTargets: handle === 'move' && snapEnabled ? snapTargets(selected) : null,
-      dx: 0, dy: 0, w: r.width, h: r.height,
+      cssWidth: Number.isFinite(cssWidth) ? cssWidth : r.width / scaleWidth,
+      cssHeight: Number.isFinite(cssHeight) ? cssHeight : r.height / scaleHeight,
+      scaleWidth: scaleWidth || 1, scaleHeight: scaleHeight || 1,
+      snapTargets: snapEnabled ? snapTargets(selected) : null,
+      dx: 0, dy: 0, w: r.width, h: r.height, offsetX: 0, offsetY: 0,
       moved: false
     };
     document.addEventListener('mousemove', onDragMove, true);
@@ -1088,17 +1217,55 @@
       drag.dx = dx; drag.dy = dy;
       drag.group.forEach(function (item) { setTranslate(item.el, movedTranslate(item, dx, dy), item.important); });
     } else {
-      var h = drag.handle, nw = drag.w, nh = drag.h, nl = 0, nt = 0;
-      if (h.indexOf('e') > -1) nw = Math.max(12, drag.width + dx);
-      if (h.indexOf('s') > -1) nh = Math.max(12, drag.height + dy);
-      if (h.indexOf('w') > -1) { nw = Math.max(12, drag.width - dx); nl = drag.width - nw; }
-      if (h.indexOf('n') > -1) { nh = Math.max(12, drag.height - dy); nt = drag.height - nh; }
-      drag.w = nw; drag.h = nh;
-      drag.el.style.width = nw + 'px';
-      drag.el.style.height = nh + 'px';
-      if (h.indexOf('w') > -1 || h.indexOf('n') > -1) setTranslate(drag.el, movedTranslate(drag, nl, nt), drag.important);
+      var h = drag.handle, east = h.indexOf('e') >= 0, west = h.indexOf('w') >= 0;
+      var south = h.indexOf('s') >= 0, north = h.indexOf('n') >= 0;
+      var horizontal = east || west, vertical = south || north, symmetric = e.altKey;
+      var factor = symmetric ? 2 : 1;
+      function geometry(x, y, preferredAxis) {
+        var dw = horizontal ? (east ? x : -x) * factor : 0;
+        var dh = vertical ? (south ? y : -y) * factor : 0;
+        var nw = Math.max(12, drag.width + dw), nh = Math.max(12, drag.height + dh);
+        if (e.shiftKey && drag.width > 0 && drag.height > 0) {
+          var sx = (drag.width + dw) / drag.width, sy = (drag.height + dh) / drag.height;
+          var useX = preferredAxis === 'x' || (!preferredAxis && horizontal && (!vertical || Math.abs(sx - 1) >= Math.abs(sy - 1)));
+          var scale = Math.max(12 / drag.width, 12 / drag.height, useX ? sx : sy);
+          nw = drag.width * scale; nh = drag.height * scale;
+        }
+        var nl = symmetric || !horizontal ? (drag.width - nw) / 2 : west ? drag.width - nw : 0;
+        var nt = symmetric || !vertical ? (drag.height - nh) / 2 : north ? drag.height - nh : 0;
+        return { w: nw, h: nh, left: nl, top: nt };
+      }
+      var next = geometry(dx, dy, null);
+      if (snapEnabled && drag.snapTargets && drag.width > 0 && drag.height > 0) {
+        var edge = { x: drag.left + next.left + (east ? next.w : 0), y: drag.top + next.top + (south ? next.h : 0) };
+        var snap = resizeSnap(edge, horizontal, vertical, drag.snapTargets);
+        // 保持比例时只跟随误差最小的一条边，避免两个吸附目标互相冲突。
+        if (e.shiftKey && snap.x && snap.y) {
+          if (Math.abs(snap.x.offset) <= Math.abs(snap.y.offset)) snap.y = null; else snap.x = null;
+        }
+        if (snap.x) dx += snap.x.offset;
+        if (snap.y) dy += snap.y.offset;
+        if (snap.x || snap.y) next = geometry(dx, dy, e.shiftKey ? (snap.x ? 'x' : 'y') : null);
+        drawSnapGuides(snap);
+      } else clearSnapGuides();
+      drag.w = next.w; drag.h = next.h; drag.offsetX = next.left; drag.offsetY = next.top;
+      // 拖拽几何使用视口边框盒，CSS width/height 使用元素的盒模型和显示比例。
+      drag.cssW = Math.max(0, drag.cssWidth + (next.w - drag.width) / drag.scaleWidth);
+      drag.cssH = Math.max(0, drag.cssHeight + (next.h - drag.height) / drag.scaleHeight);
+      drag.el.style.width = drag.cssW + 'px';
+      drag.el.style.height = drag.cssH + 'px';
+      // 切换 Alt/Shift 时也重算位置，避免沿用上一帧的偏移。
+      if (next.left || next.top) setTranslate(drag.el, movedTranslate(drag, next.left, next.top), drag.important);
+      else if (drag.inlineTranslate) drag.el.style.setProperty('translate', drag.inlineTranslate, drag.inlineTranslatePriority);
+      else drag.el.style.removeProperty('translate');
     }
     refreshOverlay();
+    var sizeLabel = document.getElementById('pe-size-label');
+    if (sizeLabel) {
+      var measured = drag.handle === 'move' ? drag.el.getBoundingClientRect() : { width: drag.w, height: drag.h };
+      sizeLabel.textContent = Math.round(measured.width) + ' × ' + Math.round(measured.height);
+      sizeLabel.style.display = 'block';
+    }
     notifyPosition();
     // 消费本次同步预览的变更，后续异步记录视为原型脚本改动。
     if (historyObserver) historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
@@ -1110,6 +1277,8 @@
     document.removeEventListener('mousemove', onDragMove, true);
     document.removeEventListener('mouseup', onDragEnd, true);
     var d = drag; drag = null;
+    var sizeLabel = document.getElementById('pe-size-label');
+    if (sizeLabel) sizeLabel.style.display = 'none';
     if (!d.moved) return;
     suppressDragClick = true;
     setTimeout(function () { suppressDragClick = false; }, 0);
@@ -1122,10 +1291,8 @@
         return;
       }
     } else {
-      css.width = d.w + 'px'; css.height = d.h + 'px';
-      var nl = d.handle.indexOf('w') > -1 ? (d.w - d.width) : 0;
-      var nt = d.handle.indexOf('n') > -1 ? (d.h - d.height) : 0;
-      if (d.handle.indexOf('w') > -1 || d.handle.indexOf('n') > -1) css.translate = movedTranslate(d, -nl, -nt);
+      css.width = d.cssW + 'px'; css.height = d.cssH + 'px';
+      if (d.offsetX || d.offsetY) css.translate = movedTranslate(d, d.offsetX, d.offsetY);
     }
     if (d.important && d.handle !== 'move' && css.translate) {
       var translate = css.translate; delete css.translate;
@@ -1256,6 +1423,43 @@
     e.preventDefault();
     e.stopPropagation();
     ipcRenderer.sendToHost('pe-zoom', e.deltaY < 0 ? 'in' : 'out', guestSession);
+  }
+
+  // 空格与中键临时平移由宿主移动 stage，输入控件和交互模式保留原生按键行为。
+  var temporarySpace = false, temporaryDrag = false;
+  function temporaryInput(target) {
+    return !!(target && target.closest && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])'));
+  }
+  function sendTemporaryPan(phase, e) {
+    ipcRenderer.sendToHost('pe-temporary-pan', { phase: phase, x: e && e.clientX, y: e && e.clientY, button: e && e.button }, guestSession);
+  }
+  function temporaryKeyDown(e) {
+    if ((e.code !== 'Space' && e.key !== ' ') || e.ctrlKey || e.altKey || e.metaKey || interactMode || panMode || editing || placing || temporaryInput(e.target) || temporaryInput(document.activeElement)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!temporarySpace) { temporarySpace = true; sendTemporaryPan('space-down', e); }
+  }
+  function temporaryKeyUp(e) {
+    if ((e.code !== 'Space' && e.key !== ' ') || !temporarySpace) return;
+    temporarySpace = false; temporaryDrag = false;
+    sendTemporaryPan('space-up', e); e.preventDefault(); e.stopPropagation();
+  }
+  function temporaryMouseDown(e) {
+    if (interactMode || panMode || editing || placing || temporaryInput(e.target) || temporaryInput(document.activeElement)) return;
+    if (e.button !== 1 && !(e.button === 0 && temporarySpace)) return;
+    temporaryDrag = true; sendTemporaryPan('start', e);
+    e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+  }
+  function temporaryMouseMove(e) {
+    if (!temporaryDrag) return;
+    sendTemporaryPan('move', e); e.preventDefault(); e.stopPropagation();
+  }
+  function temporaryMouseUp(e) {
+    if (!temporaryDrag) return;
+    temporaryDrag = false; sendTemporaryPan('end', e); e.preventDefault(); e.stopPropagation();
+  }
+  function clearTemporaryPan() {
+    if (temporarySpace || temporaryDrag) sendTemporaryPan('cancel');
+    temporarySpace = false; temporaryDrag = false;
   }
 
   // ---------- 删除 / 排序 / 放置 ----------
@@ -1793,7 +1997,11 @@
       if (e.stopImmediatePropagation) e.stopImmediatePropagation();
       return;
     }
-    if (editing) return;
+    if (editing) {
+      // 原位编辑保留光标行为，同时阻止原型业务点击。
+      if (inlineEdit) { e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); }
+      return;
+    }
     var t = e.target;
     if (placing && !panMode) {
       // 放置时优先穿透编辑器覆盖层，再按实际鼠标坐标定位容器。
@@ -1858,6 +2066,8 @@
       if (selected !== e.target) { e.preventDefault(); e.stopPropagation(); select(e.target); return; }
     }
     if (interactMode || panMode || placing || editing || e.button !== 0) return;
+    // 手柄事件由覆盖层自身处理；Shift 在这里用于等比缩放，不能启动框选。
+    if (e.target && e.target.closest && e.target.closest('#pe-overlay')) return;
     if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { startMarquee(e); return; }
     if (!selected) return;
     var target = e.target;
@@ -1872,15 +2082,60 @@
       startDrag(e, 'move');
     }
   }
+  // 悬停提示和测距层仅存在于编辑器，不参与原型保存。
+  var hoveredElement = null, hoverLabel = null, hoverDistance = null;
+  function hideHoverFeedback() {
+    if (hoverLabel) hoverLabel.style.display = 'none';
+    if (hoverDistance) hoverDistance.replaceChildren();
+  }
+  function renderHoverDistance(target) {
+    if (!hoverDistance) hoverDistance = createLayoutLayer('pe-hover-distance', 2147483001);
+    hoverDistance.replaceChildren();
+    if (!selected || !target || target === selected || !document.body.contains(selected)) return;
+    var a = selected.getBoundingClientRect(), b = target.getBoundingClientRect();
+    var distances = [];
+    if (b.left >= a.right) distances.push({ value: b.left - a.right, x: (a.right + b.left) / 2, y: Math.max(a.top, b.top), axis: '右' });
+    else if (a.left >= b.right) distances.push({ value: a.left - b.right, x: (b.right + a.left) / 2, y: Math.max(a.top, b.top), axis: '左' });
+    if (b.top >= a.bottom) distances.push({ value: b.top - a.bottom, x: Math.max(a.left, b.left), y: (a.bottom + b.top) / 2, axis: '下' });
+    else if (a.top >= b.bottom) distances.push({ value: a.top - b.bottom, x: Math.max(a.left, b.left), y: (b.bottom + a.top) / 2, axis: '上' });
+    distances.forEach(function (entry) {
+      var label = document.createElement('span');
+      label.style.cssText = 'position:fixed;pointer-events:none;background:#e45454;color:#fff;padding:1px 4px;border-radius:3px;font:10px sans-serif;left:' + entry.x + 'px;top:' + entry.y + 'px;';
+      label.textContent = entry.axis + ' ' + Math.round(entry.value) + ' px';
+      hoverDistance.appendChild(label);
+    });
+  }
+  function showHoverFeedback(target, alt) {
+    if (!target || interactMode || panMode || editing || placing || drag) { hideHoverFeedback(); return; }
+    var rect = target.getBoundingClientRect();
+    if (!hoverLabel) {
+      hoverLabel = createLayoutLayer('pe-hover-label', 2147483001);
+      hoverLabel.style.inset = 'auto';
+      hoverLabel.style.cssText += 'padding:2px 5px;background:#2563a8;color:white;border-radius:3px;font:11px sans-serif;white-space:nowrap;';
+    }
+    hoverLabel.textContent = target.tagName.toLowerCase() + ' · ' + Math.round(rect.width) + ' × ' + Math.round(rect.height);
+    hoverLabel.style.left = Math.max(0, rect.left) + 'px';
+    hoverLabel.style.top = Math.max(0, rect.top - 22) + 'px';
+    hoverLabel.style.display = 'block';
+    if (alt) renderHoverDistance(target); else if (hoverDistance) hoverDistance.replaceChildren();
+  }
   function onMouseOver(e) {
-    if (interactMode || editing || placing) return;
+    if (interactMode || panMode || editing || placing || drag) return;
     var t = e.target;
-    if (!t || t.nodeType !== 1 || t.closest('#pe-overlay') || t.closest('#pe-guides')) return;
+    if (!t || t.nodeType !== 1 || t.closest('#pe-overlay, #pe-guides, #pe-editbox')) return;
+    if (hoveredElement && hoveredElement !== t) hoveredElement.classList.remove('pe-hover');
+    hoveredElement = t;
     t.classList.add('pe-hover');
+    showHoverFeedback(t, e.altKey);
   }
   function onMouseOut(e) {
     var t = e.target;
     if (t && t.nodeType === 1) t.classList.remove('pe-hover');
+    if (hoveredElement === t) { hoveredElement = null; hideHoverFeedback(); }
+  }
+  function onHoverMove(e) {
+    if (!hoveredElement) return;
+    showHoverFeedback(hoveredElement, e.altKey);
   }
   function onContextMenu(e) {
     if (interactMode || panMode || placing || editing || pickingInteractionTarget || guideElement(e.target)) return;
@@ -1896,11 +2151,24 @@
     if (interactMode) return;
     if (pickingInteractionTarget && e.key === 'Escape') { e.preventDefault(); pickingInteractionTarget = false; ipcRenderer.sendToHost('pe-status', '已取消选择交互目标', guestSession); return; }
     if (editing) {
-      if (e.key === 'Escape') { e.preventDefault(); closeEditBox(); }
+      if (e.isComposing) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); closeEditBox(); }
+      else if (inlineEdit && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); commitInlineEdit(); }
+      else if (inlineEdit && e.key === 'Enter' && e.shiftKey) {
+        // 显式插入换行文本，避免 Chromium 产生临时块元素或遗漏换行。
+        e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); insertInlineText('\n');
+      }
       return;
     }
-    if (placing && e.key === 'Escape') { e.preventDefault(); setPlacing(null); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      if (placing) setPlacing(null); else if (!panMode && !pickingInteractionTarget) selectParent();
+      return;
+    }
     if (panMode || placing || pickingInteractionTarget) return;
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); selectChild(); return;
+    }
     var shortcut = e.ctrlKey || e.metaKey;
     var key = String(e.key || '').toLowerCase();
     if (shortcut && !e.altKey && key === 'c' && selected) {
@@ -2035,6 +2303,13 @@
       case 'front': if (!panMode && !interactMode && !editing) reorderEdge('front'); break;
       case 'back': if (!panMode && !interactMode && !editing) reorderEdge('back'); break;
       case 'layers-state': setLayerState(cmd.state); emitLayers(); break;
+      case 'select-parent': if (!editing && !interactMode && !panMode && !placing) selectParent(); break;
+      case 'select-child': if (!editing && !interactMode && !panMode && !placing) selectChild(); break;
+      case 'select-ancestor': {
+        var ancestor = safeLayerQuery(cmd.selector);
+        if (!editing && !interactMode && !panMode && !placing && selected && ancestor && ancestor.contains(selected) && isSelectable(ancestor)) select(ancestor);
+        break;
+      }
       case 'layer-select': {
         var layer = safeLayerQuery(cmd.selector);
         if (layer && document.body.contains(layer) && !isLayerLocked(layer) && !isLayerHidden(layer) && !interactMode) {
@@ -2081,6 +2356,15 @@
         if (componentDrag && componentDrag.token === cmd.token) { componentDrag = null; hideInsertionIndicator(); }
         break;
       case 'cancel-place': setPlacing(null); break;
+      case 'temporary-pan-end':
+        temporaryDrag = false;
+        if (cmd.release) temporarySpace = false;
+        break;
+      case 'escape':
+        if (editing) closeEditBox();
+        else if (placing) setPlacing(null);
+        else if (!interactMode && !panMode) selectParent();
+        break;
       case 'delete': removeSelected(); break;
       case 'up': reorderSelected(-1); break;
       case 'down': reorderSelected(1); break;
@@ -2090,6 +2374,7 @@
       case 'layout': if (!panMode && !interactMode && !placing && !editing) layoutSelected(cmd.operation); break;
       case 'pan':
         panMode = !!cmd.on;
+        if (panMode) { clearTemporaryPan(); hideHoverFeedback(); if (hoveredElement) hoveredElement.classList.remove('pe-hover'); hoveredElement = null; }
         if (panMode) clearSnapGuides();
         document.documentElement.classList.toggle('pe-pan', panMode);
         if (panMode) select(null);
@@ -2098,6 +2383,7 @@
       case 'interact':
         // 交互模式与平移互斥：进入交互时回收平移态，避免 pe-pan 光标与事件屏蔽残留。
         interactMode = !!cmd.on;
+        if (interactMode) { clearTemporaryPan(); hideHoverFeedback(); if (hoveredElement) hoveredElement.classList.remove('pe-hover'); hoveredElement = null; }
         renderLayoutVisuals();
         clearLayoutDistance();
         pickingInteractionTarget = false;
@@ -2208,6 +2494,11 @@
     // 辅助线位于 body 之外，复制页面容器时不会被克隆进原型补丁。
     document.documentElement.appendChild(guidesRoot);
     renderManualGuides();
+    window.addEventListener('keydown', temporaryKeyDown, true);
+    window.addEventListener('keyup', temporaryKeyUp, true);
+    window.addEventListener('mousedown', temporaryMouseDown, true);
+    window.addEventListener('mousemove', temporaryMouseMove, true);
+    window.addEventListener('mouseup', temporaryMouseUp, true);
     // 在 window 捕获阶段接管参考线，先于原型注册在 document 上的捕获监听器。
     window.addEventListener('mousedown', function (e) { var line = guideElement(e.target); if (line && !placing) beginGuideDrag(e, line); }, true);
     window.addEventListener('click', function (e) { if (!placing && guideElement(e.target)) stopGuideEvent(e); }, true);
@@ -2238,9 +2529,14 @@
     });
     document.addEventListener('mousedown', onMouseDownCapture, true);
     document.addEventListener('mousemove', onCopyPressMove, true);
+    document.addEventListener('mousemove', onHoverMove, true);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Alt' && hoveredElement) showHoverFeedback(hoveredElement, true);
+    }, true);
     document.addEventListener('mouseup', cancelCopyPress, true);
     document.addEventListener('keyup', function (e) {
       if (e.key === 'Control') cancelCopyPress();
+      if (e.key === 'Alt' && hoverDistance) hoverDistance.replaceChildren();
     }, true);
     // wheel 在 document 上默认是 passive，必须显式关闭 passive 才能阻止原型页面滚动。
     document.addEventListener('wheel', onWheelCapture, { capture: true, passive: false });

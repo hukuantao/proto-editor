@@ -1,0 +1,68 @@
+/* 验证缩放修饰键、边缘吸附和画布测量提示。 */
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const dom = new JSDOM('<!doctype html><body><div id="item"></div><div id="other"></div></body>', { runScripts: 'outside-only', pretendToBeVisual: true });
+const w = dom.window, d = w.document, messages = [];
+let command;
+w.require = () => ({ ipcRenderer: { on: (_, fn) => { command = fn; }, sendToHost: (...args) => messages.push(args) } });
+function rect(x, y, width, height) { return { left: x, top: y, right: x + width, bottom: y + height, width, height }; }
+const item = d.getElementById('item'), other = d.getElementById('other');
+item.getBoundingClientRect = () => rect(100, 100, parseFloat(item.style.width) || 100, parseFloat(item.style.height) || 50);
+other.getBoundingClientRect = () => rect(250, 100, 100, 50);
+d.documentElement.getBoundingClientRect = () => rect(0, 0, 1000, 800);
+w.eval(fs.readFileSync('src/inject.js', 'utf8'));
+d.dispatchEvent(new w.Event('DOMContentLoaded'));
+function mouse(target, type, x, y, extra) {
+  target.dispatchEvent(new w.MouseEvent(type, Object.assign({ bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }, extra || {})));
+}
+mouse(item, 'click', 150, 125);
+const se = d.querySelector('#pe-overlay .pe-se');
+command(null, { cmd: 'snap', on: false });
+mouse(se, 'mousedown', 200, 150, { shiftKey: true });
+mouse(d, 'mousemove', 240, 155, { shiftKey: true });
+assert.strictEqual(parseFloat(item.style.width) / parseFloat(item.style.height), 2, 'Shift 保持初始比例');
+assert.match(d.querySelector('#pe-size-label').textContent, /140\s*[×x]\s*70/, '缩放过程显示尺寸');
+mouse(d, 'mouseup', 240, 155, { shiftKey: true });
+assert.notStrictEqual(d.querySelector('#pe-overlay').style.display, 'none', 'Shift 缩放后仍保留选区');
+const firstResize = messages.filter(message => message[0] === 'pe-patch').at(-1)[1];
+command(null, { cmd: 'history-apply', direction: 'undo', ids: [firstResize.id], request: 'resize-undo' });
+assert.strictEqual(messages.filter(message => message[0] === 'pe-history-result').at(-1)[1].ok, true, '缩放可以就地撤销');
+assert.strictEqual(item.style.width, '', '撤销恢复原始宽度');
+command(null, { cmd: 'history-apply', direction: 'redo', ids: [firstResize.id], request: 'resize-redo' });
+assert.strictEqual(parseFloat(item.style.width), 140, '重做恢复缩放尺寸');
+item.style.width = ''; item.style.height = ''; item.style.removeProperty('translate');
+mouse(se, 'mousedown', 200, 150);
+mouse(d, 'mousemove', 220, 160, { altKey: true });
+assert.strictEqual(parseFloat(item.style.width), 140, 'Alt 双向增加宽度');
+assert.strictEqual(parseFloat(item.style.height), 70, 'Alt 双向增加高度');
+assert.match(item.style.getPropertyValue('translate'), /-20px\s+-10px/, 'Alt 对称位移保持中心');
+mouse(d, 'mouseup', 220, 160, { altKey: true });
+// content-box 的 padding 不应在每次 resize 中再次叠加。
+item.style.cssText = 'width:100px;height:50px;padding:10px;box-sizing:content-box';
+Object.defineProperty(item, 'offsetWidth', { configurable: true, value: 120 });
+Object.defineProperty(item, 'offsetHeight', { configurable: true, value: 70 });
+item.getBoundingClientRect = () => rect(100 + (parseFloat(item.style.getPropertyValue('translate')) || 0), 100, (parseFloat(item.style.width) || 0) + 20, (parseFloat(item.style.height) || 0) + 20);
+mouse(se, 'mousedown', 220, 170);
+mouse(d, 'mousemove', 225, 170, { altKey: true });
+assert.strictEqual(parseFloat(item.style.width), 110, '中心缩放应基于 content-box 宽度增量');
+assert.match(item.style.getPropertyValue('translate'), /-5px/, '中心缩放按视觉尺寸保持中心');
+mouse(d, 'mouseup', 225, 170, { altKey: true });
+item.getBoundingClientRect = () => rect(100, 100, parseFloat(item.style.width) || 100, parseFloat(item.style.height) || 50);
+delete item.offsetWidth; delete item.offsetHeight;
+item.style.width = ''; item.style.height = ''; item.style.removeProperty('translate');
+command(null, { cmd: 'snap', on: true });
+mouse(se, 'mousedown', 200, 150);
+mouse(d, 'mousemove', 247, 150);
+assert.strictEqual(parseFloat(item.style.width), 150, '右边缘吸附其他元件');
+assert.ok(d.querySelector('#pe-snap-guides .pe-snap-line'), '缩放吸附时显示辅助线');
+mouse(d, 'mouseup', 247, 150);
+mouse(other, 'mouseover', 260, 120);
+assert.match(d.querySelector('#pe-hover-label').textContent, /div.*100\s*[×x]\s*50/i, '悬停显示标签与尺寸');
+mouse(other, 'mousemove', 260, 120, { altKey: true });
+assert.ok(d.querySelector('#pe-hover-distance').textContent.includes('px'), '按 Alt 悬停显示间距');
+mouse(other, 'mouseout', 260, 120);
+assert.strictEqual(d.querySelector('#pe-hover-label').style.display, 'none', '离开时隐藏悬停标签');
+dom.window.close();
+console.log('缩放修饰键、吸附和悬停测量通过');
