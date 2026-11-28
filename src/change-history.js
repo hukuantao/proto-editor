@@ -20,7 +20,11 @@
     if (patch.type === 'options') return Array.isArray(patch.options) ? patch.options.length + ' 个选项' : '';
     if (patch.type === 'insert') return '插入到第 ' + (Number(patch.index || 0) + 1) + ' 个位置';
     if (patch.type === 'reorder-edge') return patch.edge === 'front' ? '置于顶层' : '置于底层';
-    if (patch.type === 'interaction') return patch.action ? brief(patch.action.type) : '清除交互';
+    if (patch.type === 'interaction') {
+      if (!patch.action) return '清除交互';
+      if (Array.isArray(patch.action.interactions)) return patch.action.interactions.length + ' 条交互';
+      return brief(patch.action.type);
+    }
     if (patch.type === 'batch') return (Array.isArray(patch.patches) ? patch.patches.length : 0) + ' 项';
     return '';
   }
@@ -41,7 +45,15 @@
     if (patch.type === 'insert' || patch.type === 'reorder' || patch.type === 'reorder-edge') refs.push({ selector: patch.parentSelector || 'body', role: 'parent' });
     else if (patch.selector) refs.push({ selector: patch.selector, role: 'element' });
     if (patch.type === 'reorder-edge' && Array.isArray(patch.selectors)) patch.selectors.forEach(function (selector) { refs.push({ selector: selector, role: 'element' }); });
-    if (patch.type === 'interaction' && patch.action && patch.action.type !== 'navigate' && patch.action.target) refs.push({ selector: patch.action.target, role: 'interaction-target' });
+    if (patch.type === 'interaction' && patch.action) {
+      // 新旧格式都映射到交互目标，显示对应的失效提示。
+      var groups = Array.isArray(patch.action.interactions) ? patch.action.interactions : [{ actions: [patch.action] }];
+      groups.forEach(function (group) {
+        (group && Array.isArray(group.actions) ? group.actions : []).forEach(function (action) {
+          if (action && action.type !== 'navigate' && action.type !== 'delay' && action.target) refs.push({ selector: action.target, role: 'interaction-target' });
+        });
+      });
+    }
     return refs;
   }
   function issueText(issue) {

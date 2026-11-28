@@ -6,15 +6,18 @@
  */
 (function () {
   'use strict';
-  if (window.__PE_RUNTIME_READY__) return;
-  window.__PE_RUNTIME_READY__ = true;
+  // 预览 preload 会阻止旧运行时抢先安装，使用独立标记防止新版重复初始化。
+  var preloadGuard = window.__PE_RUNTIME_READY__ === 'pe-editor-preload';
+  if (preloadGuard ? window.__PE_CURRENT_RUNTIME_READY__ : window.__PE_RUNTIME_READY__) return;
+  if (preloadGuard) window.__PE_CURRENT_RUNTIME_READY__ = true;
+  else window.__PE_RUNTIME_READY__ = true;
 
   // 编辑预览态用 __PE_PATCHES__，保存后的文件用 __PROTO_EDITOR_PATCHES__，二者兼容。
   var PATCHES = window.__PE_PATCHES__ || window.__PROTO_EDITOR_PATCHES__ || [];
   // 编辑预览中的补丁会持续变化；宿主同步最新快照供重绘恢复使用。
   window.__PE_SET_PATCHES__ = function (patches) { if (Array.isArray(patches)) PATCHES = patches; };
   // 交互状态不属于编辑补丁；重绘时仅恢复本次预览中已触发的状态。
-  var interactionState = Object.create(null);
+  var interactionState = Object.create(null), interactionTargets = new WeakMap(), interactionRecords = [], interactionTimers = [], interactionGeneration = 0, interactionSequence = 0;
   // 回到编辑模式后不再把上次试交互状态当作可重放状态，避免覆盖后续编辑。
   var modeObserver = new MutationObserver(function () {
     if (document.documentElement.getAttribute('data-pe-edit-mode') === 'edit') resetInteractionState();
@@ -43,6 +46,18 @@
     try { return Array.prototype.slice.call(document.querySelectorAll(sel)); } catch (e) { return []; }
   }
 
+  // 旧版单动作按一次点击交互处理。
+  function interactionGroups(value) {
+    if (!value || typeof value !== 'object') return [];
+    if (Array.isArray(value.interactions)) return value.interactions;
+    return value.type ? [{ trigger: 'click', actions: [value] }] : [];
+  }
+  function eachInteractionAction(value, visit) {
+    interactionGroups(value).forEach(function (group) {
+      if (group && Array.isArray(group.actions)) group.actions.forEach(visit);
+    });
+  }
+
   // 只诊断补丁指向，不修改原型；保存前暴露失效或不唯一的选择器。
   function inspectPatches(patches) {
     var issues = [], seen = Object.create(null), interactions = Object.create(null);
@@ -66,8 +81,9 @@
     }
     if (Array.isArray(patches)) patches.forEach(visit);
     Object.keys(interactions).forEach(function (selector) {
-      var action = interactions[selector];
-      if (action && action.type !== 'navigate') check(action.target, 'interaction-target');
+      eachInteractionAction(interactions[selector], function (action) {
+        if (action && action.type !== 'navigate' && action.type !== 'delay') check(action.target, 'interaction-target');
+      });
     });
     return issues;
   }
@@ -88,17 +104,39 @@
   }
 
   function captureInteractionBaseline(state, el) {
-    if (state.baseline && state.baseline.node === el) return;
     var textNodes = Array.prototype.filter.call(el.childNodes, function (node) { return node.nodeType === 3; });
+    if (state.baseline && state.baseline.node === el) {
+      // 原型替换直接文本节点后，保留新节点的业务内容作为复位基线。
+      if (state.appliedTextNodes) {
+        var changedNodes = state.appliedTextNodes.length !== textNodes.length || state.appliedTextNodes.some(function (node, i) { return node !== textNodes[i]; });
+        var changedContent = textNodes.map(function (node) { return node.nodeValue; }).join('') !== state.appliedText;
+        if (changedNodes || changedContent) {
+          var previous = state.baseline.textNodes;
+          state.baseline.textNodes = textNodes.reduce(function (entries, node) {
+            var old = previous.find(function (entry) { return entry.node === node; });
+            if (old) entries.push(changedContent && !changedNodes ? { node: node, value: node.nodeValue } : old);
+            else if (state.appliedTextNodes.indexOf(node) < 0) entries.push({ node: node, value: node.nodeValue });
+            return entries;
+          }, []);
+        }
+      }
+      return;
+    }
     state.baseline = {
       node: el, textNodes: textNodes.map(function (node) { return { node: node, value: node.nodeValue }; }),
       value: 'value' in el ? el.value : undefined,
-      display: el.style.getPropertyValue('display'), priority: el.style.getPropertyPriority('display')
+      display: el.style.getPropertyValue('display'), priority: el.style.getPropertyPriority('display'), hidden: el.hidden
     };
+    state.appliedTextNodes = null; state.appliedInputValue = undefined;
+    if (interactionRecords.indexOf(state) < 0) interactionRecords.push(state);
   }
   function resetInteractionState() {
-    Object.keys(interactionState).forEach(function (selector) {
-      var state = interactionState[selector], base = state.baseline, el = base && base.node;
+    // 离开交互模式时取消延时动作，防止它们继续改动画布。
+    interactionGeneration++;
+    interactionTimers.forEach(function (timer) { clearTimeout(timer); });
+    interactionTimers = [];
+    interactionRecords.forEach(function (state) {
+      var base = state.baseline, el = base && base.node;
       if (!el || !document.documentElement.contains(el)) return;
       if (state.text !== undefined) {
         var tag = el.tagName.toLowerCase();
@@ -107,10 +145,20 @@
         } else {
           var direct = Array.prototype.filter.call(el.childNodes, function (node) { return node.nodeType === 3; });
           if (direct.map(function (node) { return node.nodeValue; }).join('') === state.text) {
-            if (!base.textNodes.length && direct.length === 1) direct[0].remove();
-            else base.textNodes.forEach(function (entry) { if (entry.node.parentNode === el) entry.node.nodeValue = entry.value; });
+            direct.forEach(function (node) {
+              if (state.appliedTextNodes && state.appliedTextNodes.indexOf(node) >= 0 && !base.textNodes.some(function (entry) { return entry.node === node; })) node.remove();
+            });
+            base.textNodes.forEach(function (entry) { if (entry.node.parentNode === el) entry.node.nodeValue = entry.value; });
           }
         }
+      }
+      if (state.hidden !== undefined && el.hidden === state.hidden) el.hidden = base.hidden;
+      if (state.dialogHidden !== undefined && base.dialogNode && base.dialogNode.isConnected && base.dialogNode.hidden === state.dialogHidden) {
+        base.dialogNode.hidden = base.dialogHidden;
+      }
+      if (state.triggerExpanded !== undefined && base.triggerNode && base.triggerNode.isConnected && base.triggerNode.getAttribute('aria-expanded') === state.triggerExpanded) {
+        if (base.triggerExpanded === null) base.triggerNode.removeAttribute('aria-expanded');
+        else base.triggerNode.setAttribute('aria-expanded', base.triggerExpanded);
       }
       if (state.display !== undefined && el.style.getPropertyValue('display') === (state.display || '') && el.style.getPropertyPriority('display') === (state.priority || '')) {
         if (base.display) el.style.setProperty('display', base.display, base.priority);
@@ -118,60 +166,178 @@
       }
     });
     interactionState = Object.create(null);
+    interactionTargets = new WeakMap();
+    interactionRecords = [];
   }
   window.__PE_RESET_INTERACTIONS__ = resetInteractionState;
-  function restoreInteractionState() {
+  // 选择器合并到同一节点时，按动作先后合并各类状态，基线始终属于实际节点。
+  function reconcileInteractionTarget(el) {
+    var selectors = Object.keys(interactionState).filter(function (selector) { return q(selector) === el; });
+    var states = selectors.map(function (selector) { return interactionState[selector]; });
+    var state = interactionTargets.get(el) || states.find(function (item) { return item.baseline && item.baseline.node === el; }) || states[0] || {};
+    if (state.baseline && state.baseline.node !== el && state.baseline.node.isConnected) state = Object.assign({}, state);
+    state.versions = Object.assign({}, state.versions || {});
+    captureInteractionBaseline(state, el);
+    var groups = {
+      text: ['text'], visibility: ['display', 'priority', 'hidden', 'previousDisplay', 'previousPriority'],
+      dialog: ['dialogHidden', 'triggerExpanded']
+    };
+    states.forEach(function (other) {
+      if (other === state) return;
+      Object.keys(groups).forEach(function (group) {
+        var version = (other.versions && other.versions[group]) || 0;
+        if (version <= (state.versions[group] || 0)) return;
+        groups[group].forEach(function (key) {
+          if (Object.prototype.hasOwnProperty.call(other, key)) state[key] = other[key];
+          else delete state[key];
+        });
+        state.versions[group] = version;
+      });
+    });
+    selectors.forEach(function (selector) { interactionState[selector] = state; });
+    interactionTargets.set(el, state);
+    return state;
+  }
+  function restoreInteractionState(onlyTarget, actionType) {
+    var nodes = [];
     Object.keys(interactionState).forEach(function (selector) {
-      var el = q(selector), state = interactionState[selector];
-      if (!el) return;
-      captureInteractionBaseline(state, el);
-      if (state.text !== undefined) {
+      var el = q(selector);
+      if (el && (!onlyTarget || el === onlyTarget) && nodes.indexOf(el) < 0) nodes.push(el);
+    });
+    nodes.forEach(function (el) {
+      var state = reconcileInteractionTarget(el);
+      if (state.text !== undefined && (!onlyTarget || actionType === 'text')) {
         var tag = el.tagName.toLowerCase();
-        if (tag === 'input' || tag === 'textarea') el.value = state.text;
-        else setDirectText(el, state.text);
+        if (tag === 'input' || tag === 'textarea') {
+          // 同一输入框已被用户或业务脚本修改时，重放不覆盖其新值。
+          if (!onlyTarget && state.appliedInputValue !== undefined && el.value !== state.appliedInputValue) {
+            delete state.text; state.versions.text = 0;
+          } else { el.value = state.text; state.appliedInputValue = state.text; }
+        } else {
+          setDirectText(el, state.text);
+          state.appliedTextNodes = Array.prototype.filter.call(el.childNodes, function (node) { return node.nodeType === 3; });
+          state.appliedText = state.text;
+        }
       }
-      if (state.display !== undefined) {
+      var applyVisibility = !onlyTarget || ['show', 'hide', 'toggle'].indexOf(actionType) >= 0;
+      if (applyVisibility && state.hidden !== undefined) el.hidden = state.hidden;
+      if (state.dialogHidden !== undefined && (!onlyTarget || actionType === 'dialog-open' || actionType === 'dialog-close')) {
+        var panel = el.querySelector('[data-pe-dialog]'), trigger = el.querySelector('[data-pe-action="dialog-open"]');
+        var explicitDialogAction = actionType === 'dialog-open' || actionType === 'dialog-close';
+        if (panel) {
+          // 原型自己关闭了原有弹窗时，不要在其他修改或重放时覆盖其状态。
+          if (!explicitDialogAction && state.baseline.dialogNode === panel && panel.hidden !== state.dialogHidden) {
+            delete state.dialogHidden; delete state.triggerExpanded; state.versions.dialog = 0;
+          } else {
+            if (state.baseline.dialogNode !== panel) {
+              state.baseline.dialogNode = panel; state.baseline.dialogHidden = panel.hidden;
+            }
+            if (state.baseline.triggerNode !== trigger) {
+              state.baseline.triggerNode = trigger; state.baseline.triggerExpanded = trigger ? trigger.getAttribute('aria-expanded') : null;
+            }
+            panel.hidden = state.dialogHidden;
+            if (trigger && state.triggerExpanded !== undefined) trigger.setAttribute('aria-expanded', state.triggerExpanded);
+          }
+        }
+      }
+      if (applyVisibility && state.display !== undefined) {
         if (state.display === null) el.style.removeProperty('display');
         else el.style.setProperty('display', state.display, state.priority || '');
       }
     });
   }
 
-  // 委托监听仅注册一次，保留原型上已有的事件监听器。
-  document.addEventListener('click', function (event) {
-    if (document.documentElement.getAttribute('data-pe-edit-mode') === 'edit') return;
-    var source = event.target && event.target.closest && event.target.closest('[data-pe-interaction]');
-    if (!source) return;
-    var action;
-    try { action = JSON.parse(source.getAttribute('data-pe-interaction')); } catch (e) { return; }
+  function applyInteractionAction(action) {
     if (!action || typeof action !== 'object') return;
     if (action.type === 'navigate') {
       var link = safeLink(action.value);
-      if (link) { event.preventDefault(); window.location.assign(link); }
+      if (link) window.location.assign(link);
       return;
     }
-    if (!['show', 'hide', 'text'].includes(action.type) || typeof action.target !== 'string') return;
+    if (['show', 'hide', 'toggle', 'text', 'dialog-open', 'dialog-close'].indexOf(action.type) < 0 || typeof action.target !== 'string') return;
     var target = q(action.target);
     if (!target) return;
-    var state = interactionState[action.target] || {};
-    captureInteractionBaseline(state, target);
-    if (action.type === 'text') state.text = String(action.value == null ? '' : action.value);
-    else if (action.type === 'hide') {
-      if (state.display !== 'none') {
-        state.previousDisplay = target.style.getPropertyValue('display');
-        state.previousPriority = target.style.getPropertyPriority('display');
-      }
-      state.display = 'none'; state.priority = 'important';
-    } else {
-      state.display = state.previousDisplay || null; state.priority = state.previousPriority || '';
-      if (state.display === null) {
-        target.style.removeProperty('display');
-        if (window.getComputedStyle(target).display === 'none') { state.display = 'block'; state.priority = 'important'; }
+    // 多个选择器可能命中同一节点，共用一份状态和原始基线。
+    var state = reconcileInteractionTarget(target);
+    if (action.type === 'dialog-open' || action.type === 'dialog-close') {
+      if (target.getAttribute('data-pe-widget') !== 'dialog' || target.getAttribute('data-pe-kind') !== 'dialog' || !target.querySelector('[data-pe-dialog]')) return;
+      state.dialogHidden = action.type === 'dialog-close';
+      state.triggerExpanded = state.dialogHidden ? 'false' : 'true';
+      state.versions.dialog = ++interactionSequence;
+    } else if (action.type === 'text') {
+      state.text = String(action.value == null ? '' : action.value);
+      state.versions.text = ++interactionSequence;
+    }
+    else {
+      state.versions.visibility = ++interactionSequence;
+      var hide = action.type === 'hide' || (action.type === 'toggle' && !target.hidden && window.getComputedStyle(target).display !== 'none');
+      if (hide) {
+        if (state.display !== 'none') {
+          state.previousDisplay = target.style.getPropertyValue('display');
+          state.previousPriority = target.style.getPropertyPriority('display');
+        }
+        state.display = 'none'; state.priority = 'important';
+      } else {
+        state.hidden = false; target.hidden = false;
+        state.display = state.previousDisplay || null; state.priority = state.previousPriority || '';
+        if (state.display === null) {
+          target.style.removeProperty('display');
+          if (window.getComputedStyle(target).display === 'none') { state.display = 'block'; state.priority = 'important'; }
+        }
       }
     }
     interactionState[action.target] = state;
-    restoreInteractionState();
-  }, true);
+    restoreInteractionState(target, action.type);
+  }
+  // 每次触发独立按顺序执行；模式改变后丢弃旧的延时回调。
+  function runInteractionActions(actions, index, generation) {
+    if (generation !== interactionGeneration || document.documentElement.getAttribute('data-pe-edit-mode') === 'edit') return;
+    for (var i = index; i < actions.length; i++) {
+      var action = actions[i];
+      if (action && action.type === 'delay') {
+        var duration = Number(action.ms);
+        if (!Number.isFinite(duration) || duration < 0 || duration > 2147483647) return;
+        var next = i + 1;
+        var timer = setTimeout(function () {
+          interactionTimers = interactionTimers.filter(function (item) { return item !== timer; });
+          runInteractionActions(actions, next, generation);
+        }, duration);
+        interactionTimers.push(timer);
+        return;
+      }
+      applyInteractionAction(action);
+    }
+  }
+  // 移入按外到内、移出按内到外检查跨越边界的各个祖先。
+  function handleInteraction(event, trigger) {
+    if (document.documentElement.getAttribute('data-pe-edit-mode') === 'edit') return;
+    var node = event.target && event.target.nodeType === 1 ? event.target : event.target && event.target.parentElement;
+    var source = node && node.closest && node.closest('[data-pe-interaction]'), sources = [];
+    while (source) {
+      if (trigger === 'click') {
+        var groups;
+        try { groups = interactionGroups(JSON.parse(source.getAttribute('data-pe-interaction'))); } catch (e) { groups = []; }
+        if (groups.some(function (group) { return group && group.trigger === 'click' && Array.isArray(group.actions); })) {
+          sources.push(source);
+          break;
+        }
+      } else if (!event.relatedTarget || !event.relatedTarget.nodeType || !source.contains(event.relatedTarget)) sources.push(source);
+      source = source.parentElement && source.parentElement.closest('[data-pe-interaction]');
+    }
+    if (trigger === 'mouseenter') sources.reverse();
+    sources.forEach(function (current) {
+      var value;
+      try { value = JSON.parse(current.getAttribute('data-pe-interaction')); } catch (e) { return; }
+      interactionGroups(value).forEach(function (group) {
+        if (!group || group.trigger !== trigger || !Array.isArray(group.actions)) return;
+        if (group.actions.some(function (action) { return action && action.type === 'navigate' && safeLink(action.value); })) event.preventDefault();
+        runInteractionActions(group.actions, 0, interactionGeneration);
+      });
+    });
+  }
+  document.addEventListener('click', function (event) { handleInteraction(event, 'click'); }, true);
+  document.addEventListener('mouseover', function (event) { handleInteraction(event, 'mouseenter'); }, true);
+  document.addEventListener('mouseout', function (event) { handleInteraction(event, 'mouseleave'); }, true);
 
   function applyPatch(p) {
     if (!p) return;
@@ -324,7 +490,9 @@
       if (p.type === 'batch') { if (Array.isArray(p.patches)) p.patches.forEach(collect); return; }
       var s = p.type === 'insert' || p.type === 'reorder' || p.type === 'reorder-edge' ? p.parentSelector : p.selector;
       if (s && selectors.indexOf(s) < 0) selectors.push(s);
-      if (p.type === 'interaction' && p.action && p.action.target && selectors.indexOf(p.action.target) < 0) selectors.push(p.action.target);
+      if (p.type === 'interaction') eachInteractionAction(p.action, function (action) {
+        if (action && action.target && selectors.indexOf(action.target) < 0) selectors.push(action.target);
+      });
       if (p.type === 'insert' && p.id) selectors.push('[data-pe-insert="' + p.id + '"]');
     }
     PATCHES.forEach(collect);

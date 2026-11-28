@@ -520,3 +520,12 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .pages-list button { width: 100%; min-width: 0; text-align: left; overflow-wrap: anywhere; }
 .pages-list button[aria-current="page"] { color: var(--accent-dark); font-weight: 700; }
 #interaction-pages { width: 100%; margin-top: 4px; }
+
+/* 交互和动作列表保留紧凑的属性面板布局。 */
+.interaction-toolbar { display: flex; align-items: center; gap: 4px; margin: 6px 0; }
+.interaction-toolbar strong, .interaction-toolbar label { flex: 1; min-width: 0; }
+.interaction-toolbar select { flex: 1; min-width: 0; }
+.interaction-list { display: grid; gap: 3px; }
+.interaction-list button { width: 100%; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.interaction-list button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-dark); }
+#interaction-delay { width: 100%; }

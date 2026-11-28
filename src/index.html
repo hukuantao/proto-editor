@@ -212,10 +212,18 @@
       </div>
       <div id="inspector-interaction" role="tabpanel" aria-labelledby="inspector-tab-interaction" hidden>
         <div class="field" id="interaction-field">
-          <label for="interaction-action">点击交互</label>
-          <select id="interaction-action"><option value="navigate">打开链接／跳转页面</option><option value="show">显示元件</option><option value="hide">隐藏元件</option><option value="text">修改元件文字</option></select>
+          <div class="interaction-toolbar"><strong>交互</strong><button id="interaction-add" type="button">添加交互</button></div>
+          <div id="interaction-list" class="interaction-list" aria-label="交互列表"></div>
+          <div class="interaction-toolbar"><label for="interaction-trigger">触发方式</label><select id="interaction-trigger"><option value="click">点击</option><option value="mouseenter">鼠标移入</option><option value="mouseleave">鼠标移出</option></select></div>
+          <div class="interaction-toolbar"><button id="interaction-up" type="button" title="上移交互">↑</button><button id="interaction-down" type="button" title="下移交互">↓</button><button id="interaction-delete" type="button">删除交互</button></div>
+          <div class="interaction-toolbar"><strong>动作</strong><button id="interaction-action-add" type="button">添加动作</button></div>
+          <div id="interaction-actions" class="interaction-list" aria-label="动作列表"></div>
+          <div class="interaction-toolbar"><button id="interaction-action-up" type="button" title="上移动作">↑</button><button id="interaction-action-down" type="button" title="下移动作">↓</button><button id="interaction-action-delete" type="button">删除动作</button></div>
+          <label for="interaction-action">动作类型</label>
+          <select id="interaction-action"><option value="navigate">打开链接／跳转页面</option><option value="show">显示元件</option><option value="hide">隐藏元件</option><option value="toggle">切换显隐</option><option value="text">修改元件文字</option><option value="delay">延时</option><option value="dialog-open">打开弹窗</option><option value="dialog-close">关闭弹窗</option></select>
           <div id="interaction-target-fields" hidden><label class="component-label" for="interaction-target">目标元件</label><div class="row"><input id="interaction-target" type="text" placeholder="选择元件或输入选择器"><button id="interaction-pick-target" type="button">画布选择</button></div></div>
           <div id="interaction-value-field"><label class="component-label" id="interaction-value-label" for="interaction-value">跳转地址</label><input id="interaction-value" type="text" placeholder="相对路径、#锚点或 https:// 链接"><select id="interaction-pages" aria-label="选择同目录页面"><option value="">选择同目录页面…</option></select></div>
+          <div id="interaction-delay-field" hidden><label class="component-label" for="interaction-delay">延时（毫秒）</label><input id="interaction-delay" type="number" min="0" max="2147483647" step="1" value="0"></div>
           <div class="row"><button id="interaction-apply" type="button">保存交互</button><button id="interaction-clear" type="button">清除交互</button></div>
           <small class="component-hint">切换至交互模式或保存后预览，可测试点击效果。</small>
         </div>

@@ -5,8 +5,14 @@
  */
 (function () {
   'use strict';
-  var ipcRenderer = require('electron').ipcRenderer;
+  var electron = require('electron'), ipcRenderer = electron.ipcRenderer;
   var guestSession = new URLSearchParams(window.location.search).get('peSession') || '';
+  // 旧原型被直接加载时，先阻止旧版编辑器运行时注册无法移除的监听器。
+  // 新运行时识别只读标记后接管；普通浏览器及未授权的页面不会设置此标记。
+  if (guestSession && electron.contextBridge && typeof electron.contextBridge.exposeInMainWorld === 'function') {
+    try { electron.contextBridge.exposeInMainWorld('__PE_RUNTIME_READY__', 'pe-editor-preload'); }
+    catch (e) { ipcRenderer.sendToHost('pe-log', '旧运行时保护未生效：' + e.message, guestSession); }
+  }
   if (window.__PE_INJECT_READY__) return;
   window.__PE_INJECT_READY__ = true;
 
@@ -17,6 +23,7 @@
   var componentDrag = null; // 仅接受宿主事先登记的组件拖拽
   var editing = false;      // 文字编辑中
   var pickingInteractionTarget = false; // 在画布上选择交互目标
+  var pickingInteractionType = ''; // 弹窗动作选择组件根节点。
   var drag = null;          // 拖拽/缩放状态
   var snapEnabled = true;   // 拖动时自动对齐参考线
   var suppressDragClick = false; // 拖动结束后的 click 不应改变当前选中项
@@ -547,6 +554,41 @@
     var scheme = value.match(/^([a-z][a-z0-9+.-]*):/i);
     if (scheme && !/^https?$/i.test(scheme[1])) return false;
     try { new URL(value, window.location.href); return true; } catch (e) { return false; }
+  }
+
+  // 在画布侧再次校验每个动作，避免无效链接或目标进入补丁。
+  function validInteractionAction(action) {
+    if (!action || ['navigate', 'show', 'hide', 'toggle', 'text', 'delay', 'dialog-open', 'dialog-close'].indexOf(action.type) < 0) return false;
+    if (action.type === 'navigate') return safeInteractionLink(action.value);
+    if (action.type === 'delay') return Number.isInteger(action.ms) && action.ms >= 0 && action.ms <= 2147483647;
+    try {
+      var matches = document.querySelectorAll(action.target || '');
+      if (matches.length !== 1 || matches[0].closest('#pe-overlay, #pe-guides, #pe-editbox')) return false;
+      if (action.type === 'dialog-open' || action.type === 'dialog-close') {
+        return matches[0].getAttribute('data-pe-widget') === 'dialog' && matches[0].getAttribute('data-pe-kind') === 'dialog' && !!matches[0].querySelector('[data-pe-dialog]');
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+  function validInteraction(action) {
+    if (action === null) return true;
+    if (!action || typeof action !== 'object') return false;
+    if (!Array.isArray(action.interactions)) return validInteractionAction(action);
+    return action.interactions.length > 0 && action.interactions.every(function (item) {
+      return item && ['click', 'mouseenter', 'mouseleave'].indexOf(item.trigger) >= 0 &&
+        Array.isArray(item.actions) && item.actions.length > 0 && item.actions.every(validInteractionAction);
+    });
+  }
+
+  // 点击弹窗的内部控件时，交互目标应是所属弹窗组件。
+  function resolveInteractionTarget(target) {
+    if (!target || !target.closest) return null;
+    if (pickingInteractionType === 'dialog-open' || pickingInteractionType === 'dialog-close') {
+      var dialog = target.closest('[data-pe-widget="dialog"][data-pe-kind="dialog"]');
+      if (!dialog) ipcRenderer.sendToHost('pe-status', '请选择弹窗组件', guestSession);
+      return dialog;
+    }
+    return target;
   }
 
   // 面包屑仅展示可见、可操作的原型元素，选择器仍用于精确定位。
@@ -2014,7 +2056,7 @@
       e.preventDefault(); e.stopPropagation();
       if (e.stopImmediatePropagation) e.stopImmediatePropagation();
       pickingInteractionTarget = false;
-      var target = t && (t.nodeType === 1 ? t : t.parentElement);
+      var target = resolveInteractionTarget(t && (t.nodeType === 1 ? t : t.parentElement));
       if (target && !target.closest('#pe-overlay, #pe-guides, #pe-editbox')) {
         ipcRenderer.sendToHost('pe-interaction-target', makeSelector(target), guestSession);
       }
@@ -2056,7 +2098,8 @@
       if (e.button === 0 && e.target && e.target.disabled) {
         e.preventDefault(); e.stopPropagation();
         pickingInteractionTarget = false;
-        ipcRenderer.sendToHost('pe-interaction-target', makeSelector(e.target), guestSession);
+        var pickedTarget = resolveInteractionTarget(e.target);
+        if (pickedTarget) ipcRenderer.sendToHost('pe-interaction-target', makeSelector(pickedTarget), guestSession);
       }
       return;
     }
@@ -2253,20 +2296,13 @@
         ipcRenderer.sendToHost('pe-history-result', { request: cmd.request, ok: applied }, guestSession);
         break;
       case 'pick-interaction-target':
-        if (!interactMode && !panMode && selected) { pickingInteractionTarget = true; ipcRenderer.sendToHost('pe-status', '请在画布中点击交互目标，Esc 取消', guestSession); }
+        if (!interactMode && !panMode && selected) { pickingInteractionType = cmd.actionType || ''; pickingInteractionTarget = true; ipcRenderer.sendToHost('pe-status', '请在画布中点击交互目标，Esc 取消', guestSession); }
         break;
       case 'applyInteraction':
         var interactionTarget;
         try { interactionTarget = cmd.selector ? document.querySelector(cmd.selector) : selected; } catch (e) { interactionTarget = null; }
         var action = cmd.action;
-        var validAction = action === null || (action && ['navigate', 'show', 'hide', 'text'].indexOf(action.type) >= 0);
-        if (validAction && action && action.type === 'navigate') validAction = safeInteractionLink(action.value);
-        if (validAction && action && action.type !== 'navigate') {
-          try {
-            var matches = document.querySelectorAll(action.target || '');
-            validAction = matches.length === 1 && !matches[0].closest('#pe-overlay, #pe-guides, #pe-editbox');
-          } catch (e) { validAction = false; }
-        }
+        var validAction = validInteraction(action);
         if (interactionTarget && validAction) {
           if (action === null) interactionTarget.removeAttribute('data-pe-interaction');
           else interactionTarget.setAttribute('data-pe-interaction', JSON.stringify(action));
@@ -2274,7 +2310,7 @@
           ipcRenderer.sendToHost('pe-status', action ? '交互已设置' : '交互已清除', guestSession);
         } else {
           if (cmd.liveRequest) ipcRenderer.sendToHost('pe-live-failed', cmd.liveRequest, guestSession);
-          ipcRenderer.sendToHost('pe-status', '交互设置无效：链接须安全，目标须唯一存在', guestSession);
+          ipcRenderer.sendToHost('pe-status', '交互设置无效：请检查触发方式、延时、链接和目标元件', guestSession);
         }
         break;
       case 'layers-request': reconcileLayerState(); reconcileLayerGroups(); emitLayers(); break;
