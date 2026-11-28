@@ -514,3 +514,9 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .change-history-issue { color: #b42318; font-size: 11px; padding: 3px 5px; overflow-wrap: anywhere; }
 .change-history-row.has-issue, .change-history-child.has-issue { border-left: 2px solid #d92d20; }
 .change-history-empty { color: var(--text-muted); font-size: 12px; }
+
+/* 同目录页面列表。 */
+.pages-list { display: flex; flex-direction: column; gap: 4px; }
+.pages-list button { width: 100%; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.pages-list button[aria-current="page"] { color: var(--accent-dark); font-weight: 700; }
+#interaction-pages { width: 100%; margin-top: 4px; }

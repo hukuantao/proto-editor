@@ -35,6 +35,7 @@
       <button id="sidebar-tab-components" type="button" role="tab" aria-controls="sidebar-components" aria-selected="true">组件</button>
       <button id="sidebar-tab-layers" type="button" role="tab" aria-controls="layers-panel" aria-selected="false">图层</button>
       <button id="sidebar-tab-history" type="button" role="tab" aria-controls="change-history" aria-selected="false">修改记录</button>
+      <button id="sidebar-tab-pages" type="button" role="tab" aria-controls="pages-panel" aria-selected="false">页面</button>
     </div>
     <div id="sidebar-components" role="tabpanel" aria-labelledby="sidebar-tab-components">
       <p class="hint">拖动组件到画布，或点击组件后在原型中放置。</p>
@@ -51,6 +52,7 @@
       <div id="layers-list" class="layers-list" role="tree" aria-label="元件结构树"></div>
     </div>
     <div id="change-history" role="tabpanel" aria-labelledby="sidebar-tab-history" hidden></div>
+    <div id="pages-panel" role="tabpanel" aria-labelledby="sidebar-tab-pages" hidden><div id="pages-list" class="pages-list"></div></div>
   </aside>
   <section class="canvas-workspace" aria-label="原型画布">
     <div class="canvas-toolbar">
@@ -213,7 +215,7 @@
           <label for="interaction-action">点击交互</label>
           <select id="interaction-action"><option value="navigate">打开链接／跳转页面</option><option value="show">显示元件</option><option value="hide">隐藏元件</option><option value="text">修改元件文字</option></select>
           <div id="interaction-target-fields" hidden><label class="component-label" for="interaction-target">目标元件</label><div class="row"><input id="interaction-target" type="text" placeholder="选择元件或输入选择器"><button id="interaction-pick-target" type="button">画布选择</button></div></div>
-          <div id="interaction-value-field"><label class="component-label" id="interaction-value-label" for="interaction-value">跳转地址</label><input id="interaction-value" type="text" placeholder="相对路径、#锚点或 https:// 链接"></div>
+          <div id="interaction-value-field"><label class="component-label" id="interaction-value-label" for="interaction-value">跳转地址</label><input id="interaction-value" type="text" placeholder="相对路径、#锚点或 https:// 链接"><select id="interaction-pages" aria-label="选择同目录页面"><option value="">选择同目录页面…</option></select></div>
           <div class="row"><button id="interaction-apply" type="button">保存交互</button><button id="interaction-clear" type="button">清除交互</button></div>
           <small class="component-hint">切换至交互模式或保存后预览，可测试点击效果。</small>
         </div>
@@ -252,6 +254,7 @@
 <script src="color-controls.js"></script>
 <script src="component-properties.js"></script>
 <script src="interaction-controls.js"></script>
+<script src="pages-panel.js"></script>
 <script src="appearance-controls.js"></script>
 <script src="context-menu.js"></script>
 <script src="patch-compression.js"></script>

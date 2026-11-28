@@ -35,6 +35,9 @@
     if (doc.getElementById('sidebar-tab-history') && doc.getElementById('change-history')) {
       sidebarButtons.push(doc.getElementById('sidebar-tab-history')); sidebarPanels.push(doc.getElementById('change-history'));
     }
+    if (doc.getElementById('sidebar-tab-pages') && doc.getElementById('pages-panel')) {
+      sidebarButtons.push(doc.getElementById('sidebar-tab-pages')); sidebarPanels.push(doc.getElementById('pages-panel'));
+    }
     var showSidebar = tabs(sidebarButtons, sidebarPanels);
     var key = 'proto-editor-inspector-sections-v1', saved = {};
     try { saved = JSON.parse(win.localStorage.getItem(key) || '{}') || {}; } catch (e) { saved = {}; }

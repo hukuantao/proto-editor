@@ -290,6 +290,8 @@ function menuTemplate(map, suppress) {
         { label: '最近打开', submenu: recentMenuItems() },
         item('保存并覆盖', 'save', 'CmdOrCtrl+S'),
         item('另存为…', 'save-as', 'CmdOrCtrl+Shift+S'),
+        item('导出静态 HTML…', 'export-static', ''),
+        item('移除编辑器修改，还原原文件…', 'restore-original', ''),
         sep(),
         item('预览原型（浏览器）', 'preview', 'CmdOrCtrl+P'),
         sep(),
@@ -504,6 +506,9 @@ ipcMain.handle('open-recent-file', async (event, filePath) => {
   return { ok: true, path: filePath, content, clean: stripInjection(content), patches: extractPatches(content), revision: documentRevision(content) };
 });
 
+// 多页面操作只接受当前已打开原型所在目录。
+require('./page-service')(ipcMain, { opened: openedPreviewSources, pathKey: previewPathKey, readDocument: readDocument, pushRecent: pushRecentFile });
+
 // 把「干净原文 + 当前补丁」拼成最终文件内容（紧凑注入，反复保存不累积空行）。
 function compose(clean, patches) {
   const injection = buildInjection(patches || []);
@@ -604,6 +609,7 @@ ipcMain.handle('save-file', async (event, payload) => {
     if (blocked && typeof out === 'string' && !revision) {
       const moved = writeExported(path.basename(filePath), out);
       if (moved.ok) {
+        openedPreviewSources.add(previewPathKey(moved.target));
         logLine('save-file 改存到备用位置: ' + moved.target + '（原目标不可写: ' + code + '）');
         return {
           ok: true, relocated: true, path: moved.target, count: (patches || []).length,
@@ -615,6 +621,87 @@ ipcMain.handle('save-file', async (event, payload) => {
 
     return { ok: false, error: err, code, needSaveAs: blocked };
   }
+});
+
+// 在禁用原型脚本的隔离页面中固化可定位的补丁。
+ipcMain.handle('export-static', async (event, payload) => {
+  const filePath = payload && payload.path, revision = payload && payload.revision;
+  const patches = payload && payload.patches;
+  if (!filePath || !revision || !Array.isArray(patches)) return { ok: false, error: '缺少原文件、版本或修改记录' };
+  if (!openedPreviewSources.has(previewPathKey(filePath))) return { ok: false, error: '原型文件尚未打开' };
+  try {
+    const original = fs.readFileSync(filePath, 'utf8');
+    if (documentRevision(original) !== revision) return { ok: false, externalModified: true, error: '磁盘文件已被其他程序修改，请重新打开后导出。' };
+    const options = await dialog.showMessageBox(mainWindow, {
+      type: 'question', title: '静态导出选项', message: '导出静态 HTML',
+      detail: '请将导出文件保存在原目录，确保原有相对资源路径可用。',
+      checkboxLabel: '保留 data-pe-insert 标识', checkboxChecked: false,
+      buttons: ['取消', '继续'], defaultId: 1, cancelId: 0, noLink: true
+    });
+    if (options.response !== 1) return null;
+    const build = require('./src/static-export.js').build;
+    const input = { BrowserWindow: BrowserWindow, html: stripInjection(original), patches: patches, keepInsertIds: !!options.checkboxChecked, sourcePath: filePath };
+    let result = await build(input), runtimeKept = false, runtimePatches = [];
+    if (result.unresolved.length) {
+      const detail = result.unresolved.map(function (entry, index) {
+        return (index + 1) + '. ' + String(entry.patch.hint || entry.patch.selector || entry.patch.type || '修改').slice(0, 100) + '：' + String(entry.reason || '无法固化');
+      }).join('\n');
+      const choice = await dialog.showMessageBox(mainWindow, {
+        type: 'warning', title: '部分修改无法固化', message: '以下修改无法应用到静态标记，请选择处理方式。',
+        detail: detail, buttons: ['跳过', '保留运行时', '取消'], defaultId: 2, cancelId: 2, noLink: true
+      });
+      if (choice.response === 2) return null;
+      if (choice.response === 1) {
+        runtimeKept = true;
+        result = await build(Object.assign({}, input, { keepInsertIds: true, deferAfterFirst: true }));
+        runtimePatches = result.unresolved.map(function (entry) { return entry.patch; });
+      }
+    }
+    if (result.widgetCount && !runtimeKept) {
+      const widgetChoice = await dialog.showMessageBox(mainWindow, {
+        type: 'question', title: '内置组件交互', message: '静态文件中的内置组件将保留初始外观，交互需要运行时。',
+        buttons: ['仅保留外观', '保留运行时', '取消'], defaultId: 0, cancelId: 2, noLink: true
+      });
+      if (widgetChoice.response === 2) return null;
+      runtimeKept = widgetChoice.response === 1;
+    }
+    const destination = await dialog.showSaveDialog(mainWindow, {
+      title: '导出静态 HTML', defaultPath: path.join(path.dirname(filePath), path.basename(filePath, path.extname(filePath)) + '-静态.html'),
+      filters: [{ name: 'HTML 文件', extensions: ['html', 'htm'] }]
+    });
+    if (destination.canceled || !destination.filePath) return null;
+    const target = destination.filePath;
+    if (path.resolve(target).toLowerCase() === path.resolve(filePath).toLowerCase()) return { ok: false, error: '请选择与原文件不同的位置。' };
+    if (fs.existsSync(target)) {
+      const sourceStat = fs.statSync(filePath), targetStat = fs.statSync(target);
+      if (sourceStat.dev === targetStat.dev && sourceStat.ino === targetStat.ino) return { ok: false, error: '导出位置指向原文件，请选择其他位置。' };
+    }
+    if (documentRevision(fs.readFileSync(filePath, 'utf8')) !== revision) return { ok: false, externalModified: true, error: '导出期间原文件已发生变化，未写入导出文件。' };
+    const output = runtimeKept ? compose(result.html, runtimePatches) : result.html;
+    fs.writeFileSync(target, output, 'utf8');
+    return { ok: true, path: target, runtimeKept: runtimeKept, unresolved: result.unresolved.length,
+      resourceWarning: path.resolve(path.dirname(filePath)).toLowerCase() !== path.resolve(path.dirname(target)).toLowerCase() };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
+
+// 还原先校验磁盘版本，并确保备份成功后再移除注入块。
+ipcMain.handle('restore-original', async (event, payload) => {
+  const filePath = payload && payload.path, revision = payload && payload.revision;
+  if (!filePath || !revision) return { ok: false, error: '缺少原文件或版本信息' };
+  if (!openedPreviewSources.has(previewPathKey(filePath))) return { ok: false, error: '原型文件尚未打开' };
+  const choice = await dialog.showMessageBox(mainWindow, {
+    type: 'warning', title: '还原原文件', message: '将移除原文件中的全部编辑器修改，并丢弃当前未保存的修改。',
+    detail: '操作前会将当前文件备份为 .bak。', buttons: ['取消', '还原'], defaultId: 0, cancelId: 0, noLink: true
+  });
+  if (choice.response !== 1) return null;
+  try {
+    const original = fs.readFileSync(filePath, 'utf8');
+    if (documentRevision(original) !== revision) return { ok: false, externalModified: true, error: '磁盘文件已被其他程序修改，未还原。' };
+    const clean = stripInjection(original);
+    fs.writeFileSync(filePath + '.bak', original, 'utf8');
+    fs.writeFileSync(filePath, clean, 'utf8');
+    return { ok: true, clean: clean, revision: documentRevision(clean), backup: filePath + '.bak' };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });
 
 // 原文件写不进去时的出路：另存到用户选定的位置。

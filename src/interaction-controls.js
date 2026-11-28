@@ -35,6 +35,7 @@
       el('interaction-value-field').hidden = type !== 'navigate' && type !== 'text';
       el('interaction-value-label').textContent = type === 'navigate' ? '跳转地址' : '新文字';
       value.placeholder = type === 'navigate' ? '相对路径、#锚点或 https:// 链接' : '点击后显示的文字';
+      if (el('interaction-pages')) el('interaction-pages').hidden = type !== 'navigate';
       fieldError(target, ''); fieldError(value, '');
     }
     action.addEventListener('change', updateFields);

@@ -1,0 +1,12 @@
+﻿const assert = require('assert');
+const { JSDOM } = require('jsdom');
+const dom = new JSDOM('<div id="pages-list"></div><input id="interaction-value"><select id="interaction-pages"></select>');
+const doc = dom.window.document, opened = [];
+const pages = require('../src/pages-panel').create({ document: doc, mount: doc.getElementById('pages-list'), select: doc.getElementById('interaction-pages'), input: doc.getElementById('interaction-value'), open: value => opened.push(value) });
+pages.setPages([{ name: '首页.html', path: 'a', href: '%E9%A6%96%E9%A1%B5.html' }, { name: '二 #页.html', path: 'b', href: '%E4%BA%8C%20%23%E9%A1%B5.html' }, {name: 'three.html', path: 'c', href: 'three.html'}], 'a');
+assert.equal(doc.querySelectorAll('#pages-list button').length, 3);
+assert.equal(doc.querySelector('#pages-list button[aria-current="page"]').textContent, '首页.html');
+doc.querySelectorAll('#pages-list button')[1].click(); assert.deepStrictEqual(opened, ['b']);
+const select = doc.getElementById('interaction-pages'); select.value = '%E4%BA%8C%20%23%E9%A1%B5.html'; select.dispatchEvent(new dom.window.Event('change'));
+assert.equal(doc.getElementById('interaction-value').value, '%E4%BA%8C%20%23%E9%A1%B5.html');
+console.log('页面列表与交互跳转下拉检查通过');

@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('pe', {
   getRuntime: () => ipcRenderer.invoke('get-runtime'),
   openFile: () => ipcRenderer.invoke('open-file'),
   openRecentFile: (filePath) => ipcRenderer.invoke('open-recent-file', filePath),
+  activatePageDocument: (filePath) => ipcRenderer.invoke('activate-page-document', filePath),
+  listSiblingPages: (filePath) => ipcRenderer.invoke('list-sibling-pages', filePath),
+  openSiblingPage: (source, target) => ipcRenderer.invoke('open-sibling-page', { source, target }),
   getRecentFiles: () => ipcRenderer.invoke('get-recent-files'),
   // 退出提醒用：主进程只读这个布尔值，不直接碰渲染层状态。
   notifyDirty: (dirty) => ipcRenderer.send('set-dirty', !!dirty),
@@ -22,6 +25,8 @@ contextBridge.exposeInMainWorld('pe', {
   notifySaveConflict: (message) => ipcRenderer.invoke('notify-save-conflict', message),
   saveFile: (payload) => ipcRenderer.invoke('save-file', payload),
   saveFileAs: (payload) => ipcRenderer.invoke('save-file-as', payload),
+  exportStatic: (payload) => ipcRenderer.invoke('export-static', payload),
+  restoreOriginal: (payload) => ipcRenderer.invoke('restore-original', payload),
   confirmPatchIssues: (issues) => ipcRenderer.invoke('confirm-patch-issues', issues),
   confirmHistoryDelete: (count) => ipcRenderer.invoke('confirm-history-delete', count),
   writePreview: (payload) => ipcRenderer.invoke('write-preview', payload),

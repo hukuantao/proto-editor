@@ -401,6 +401,25 @@
     if (libraryCollapsed) toggleLibrary();
     if (panels && panels.showSidebar) panels.showSidebar(2);
   });
+  var pagesPanel = window.PEPagesPanel ? window.PEPagesPanel.create({
+    document: document, mount: $('pages-list'), select: $('interaction-pages'), input: $('interaction-value'),
+    open: function (page) { doOpen(page, true); }
+  }) : null;
+  var pagesRequest = 0;
+  // 路径提交后刷新页面，忽略旧文档迟到的结果。
+  async function refreshPages() {
+    var request = ++pagesRequest, source = state.path;
+    if (!pagesPanel || !source || !api.activatePageDocument || !api.listSiblingPages) return;
+    try {
+      if (!await api.activatePageDocument(source)) throw new Error('页面目录授权失败');
+      var result = await api.listSiblingPages(source);
+      if (request !== pagesRequest || state.path !== source) return;
+      if (!result || !result.ok) throw new Error(result && result.error || '读取页面列表失败');
+      pagesPanel.setPages(result.pages, result.current || source);
+    } catch (e) {
+      if (request === pagesRequest && state.path === source) { pagesPanel.setPages([], ''); setStatus(e.message); }
+    }
+  }
   // 每个原型独立保存辅助线；存储不可用时本次运行仍可使用。
   var guideCache = {}, guideState = { lines: [], visible: true, snap: true }, guideStorageWarned = false;
   function guideKey(path) { return 'proto-editor-guides-v1:' + String(path || '').replace(/\\/g, '/').toLowerCase(); }
@@ -708,7 +727,7 @@
   });
 
   var documentOperation = 0;
-  async function doOpen(recentPath) {
+  async function doOpen(recentPath, sibling) {
     var operation = ++documentOperation;
     // 任何一步失败都要在状态栏可见，避免再次出现“点了没反应”的观感。
     setStatus('正在打开原型…');
@@ -727,7 +746,7 @@
       }
       var agreedPath = state.path, agreedRevision = state.revision, agreedPatches = JSON.stringify(state.patches);
       var r = typeof recentPath === 'string' && recentPath
-        ? await api.openRecentFile(recentPath)
+        ? (sibling ? await api.openSiblingPage(agreedPath, recentPath) : await api.openRecentFile(recentPath))
         : await api.openFile();
       if (operation !== documentOperation) return;
       if (!r) { setStatus('已取消打开'); return; }
@@ -750,6 +769,7 @@
       var sameDocumentView = state.path === r.path ? await historyRequest({ cmd: 'history-capture' }, 'pe-history-state') : null;
       if (operation !== documentOperation || state.path !== previousPath || state.revision !== previousRevision || JSON.stringify(state.patches) !== previousPatches) return;
       state.path = r.path;
+      refreshPages();
       restoreGuides(r.path);
       if (layersPanel) layersPanel.restore(r.path);
       state.clean = typeof r.clean === 'string' ? r.clean : '';
@@ -1377,6 +1397,7 @@
         // 原位置整体不可写（360 数据保护目录 / 只读盘），已改存到编辑器下的 exports 目录，
         // 把落点直接告诉用户，避免他以为保存成功却找不到文件。
         state.path = r.path;
+        refreshPages();
         persistGuides();
         if (layersPanel) layersPanel.transfer(r.path);
         state.revision = r.revision || '';
@@ -1428,6 +1449,7 @@
       if (!sa) { setStatus('已取消另存为'); return false; }
       if (sa.ok) {
         state.path = sa.path;
+        refreshPages();
         persistGuides();
         if (layersPanel) layersPanel.transfer(sa.path);
         state.revision = sa.revision || '';
@@ -1443,6 +1465,46 @@
       setResult('另存为失败：' + ((e && e.message) || e), true);
       return false;
     }
+  }
+  // 导出使用当前补丁快照，不改变编辑中的原型。
+  async function doExportStatic() {
+    if (!state.path) { setStatus('请先打开一个原型文件'); return; }
+    try {
+      await flushPendingProperties();
+      var sourcePath = state.path, sourceRevision = state.revision;
+      var snapshot = JSON.parse(JSON.stringify(state.patches));
+      setStatus('正在导出静态 HTML…');
+      var result = await api.exportStatic({ path: sourcePath, revision: sourceRevision, patches: snapshot });
+      if (!result) { setStatus('已取消导出'); return; }
+      if (!result.ok) { setResult('导出失败：' + (result.error || '未知错误'), true); return; }
+      var note = result.runtimeKept ? '（已保留编辑器运行时）' : result.unresolved ? '（已跳过 ' + result.unresolved + ' 条无法固化的修改）' : '';
+      if (result.resourceWarning) note += '（导出目录不同，相对资源路径可能需要调整）';
+      setResult('已导出：' + result.path + note, false);
+    } catch (e) { setResult('导出失败：' + ((e && e.message) || e), true); }
+  }
+  // 还原成功后重置保存基线；确认期间的新修改仍留在会话中。
+  async function doRestoreOriginal() {
+    if (!state.path || historyBusy) { if (!state.path) setStatus('请先打开一个原型文件'); return; }
+    historyBusy = true;
+    try {
+      await flushPendingProperties();
+      var sourcePath = state.path, sourceRevision = state.revision, snapshot = JSON.stringify(state.patches);
+      var view = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
+      if (sourcePath !== state.path || sourceRevision !== state.revision || snapshot !== JSON.stringify(state.patches)) { setStatus('原型发生变化，请重新操作'); return; }
+      var result = await api.restoreOriginal({ path: sourcePath, revision: sourceRevision });
+      if (!result) { setStatus('已取消还原'); return; }
+      if (!result.ok) { setResult('还原失败：' + (result.error || '未知错误'), true); return; }
+      if (sourcePath !== state.path || sourceRevision !== state.revision) { setResult('原文件已还原，请重新打开以查看', false); return; }
+      var changed = snapshot !== JSON.stringify(state.patches);
+      state.clean = result.clean; state.revision = result.revision;
+      if (!changed) state.patches = [];
+      state.savedPatches = '[]'; state.undo = []; state.redo = [];
+      undoHistoryIds = []; redoHistoryIds = []; lastLiveGroup = null;
+      loadPreview(view ? { state: view.state } : (lastGuestView ? { state: lastGuestView } : null));
+      refreshCounts();
+      setResult(changed ? '原文件已还原，操作期间的新修改仍保留在编辑器中' : '已还原原文件，备份保存在 .bak', false);
+    } catch (e) { setResult('还原失败：' + ((e && e.message) || e), true); }
+    finally { historyBusy = false; }
   }
   $('btn-save').addEventListener('click', doSave);
 
@@ -1782,6 +1844,8 @@
     open: doOpen,
     save: doSave,
     'save-as': doSaveAs,
+    'export-static': doExportStatic,
+    'restore-original': doRestoreOriginal,
     undo: doUndo,
     redo: doRedo,
     'zoom-in': zoomIn,

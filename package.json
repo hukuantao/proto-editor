@@ -18,7 +18,7 @@
     "electronFuses": {
       "runAsNode": false
     },
-    "files": ["main.js", "preload.js", "src/**/*"],
+    "files": ["main.js", "preload.js", "page-service.js", "src/**/*"],
     "win": {
       "artifactName": "ProtoEditor-Setup-${version}-${arch}.${ext}",
       "signAndEditExecutable": false
