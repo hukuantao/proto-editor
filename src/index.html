@@ -34,6 +34,7 @@
     <div class="sidebar-tabs" role="tablist" aria-label="左侧面板">
       <button id="sidebar-tab-components" type="button" role="tab" aria-controls="sidebar-components" aria-selected="true">组件</button>
       <button id="sidebar-tab-layers" type="button" role="tab" aria-controls="layers-panel" aria-selected="false">图层</button>
+      <button id="sidebar-tab-history" type="button" role="tab" aria-controls="change-history" aria-selected="false">修改记录</button>
     </div>
     <div id="sidebar-components" role="tabpanel" aria-labelledby="sidebar-tab-components">
       <p class="hint">拖动组件到画布，或点击组件后在原型中放置。</p>
@@ -49,6 +50,7 @@
       <div id="layers-groups" class="layers-groups" aria-label="元件分组"></div>
       <div id="layers-list" class="layers-list" role="tree" aria-label="元件结构树"></div>
     </div>
+    <div id="change-history" role="tabpanel" aria-labelledby="sidebar-tab-history" hidden></div>
   </aside>
   <section class="canvas-workspace" aria-label="原型画布">
     <div class="canvas-toolbar">
@@ -222,7 +224,7 @@
 <footer class="statusbar">
   <span id="status" class="status" role="status">未打开原型</span>
   <span id="file-path" hidden></span>
-  <span id="patch-count">补丁 0</span>
+  <button type="button" id="patch-count" title="打开修改记录">0 处修改</button>
   <span id="tip">编辑模式：单击选中 · 双击改文字 · 拖拽移动 · 拉手柄缩放 · Delete 删除　|　交互模式：原型按钮可正常点击　|　快捷键：F1 帮助</span>
 </footer>
 <!-- 快捷键设置窗口：默认隐藏，由 editor.js 打开/关闭。 -->
@@ -255,6 +257,7 @@
 <script src="patch-compression.js"></script>
 <script src="feedback.js"></script>
 <script src="panel-controls.js"></script>
+<script src="change-history.js"></script>
 <script src="numeric-controls.js"></script>
 <script src="editor.js"></script>
 </body>

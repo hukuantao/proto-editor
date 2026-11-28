@@ -313,6 +313,94 @@
       send({ cmd: 'layer-move', selector: selector, direction: direction });
     }
   }) : null;
+  var changeHistory = window.PEChangeHistory ? window.PEChangeHistory.create({
+    document: document, mount: $('change-history'),
+    onSelect: async function (selector) {
+      try { await flushPendingProperties(); } catch (e) { setStatus(e.message); return; }
+      if (mode !== 'edit') setMode('edit');
+      send({ cmd: 'layer-select', selector: selector });
+    },
+    onDelete: deleteHistoryPatch
+  }) : null;
+  var historyInspectTimer = null, historyInspectVersion = 0, historyIssues = [], historyIssuesSnapshot = '';
+  // 诊断结果只应用到发起检查时的文档和补丁快照。
+  function refreshChangeHistory() {
+    if (!changeHistory) return;
+    var key = String(state.path) + JSON.stringify(state.patches);
+    if (key !== historyIssuesSnapshot) { historyIssues = []; historyIssuesSnapshot = key; }
+    changeHistory.render(state.patches, historyIssues);
+    var version = ++historyInspectVersion;
+    if (historyInspectTimer) clearTimeout(historyInspectTimer);
+    if (!state.path || !previewLoaded || navigationAway) return;
+    historyInspectTimer = setTimeout(async function () {
+      var path = state.path, session = activeGuestSession, snapshot = JSON.stringify(state.patches);
+      try {
+        var json = snapshot.replace(/</g, '\\u003c');
+        var issues = await wv.executeJavaScript('(function(){if(!(' + currentPreviewGuard() + ') || typeof window.__PE_INSPECT_PATCHES__ !== "function") return null; return window.__PE_INSPECT_PATCHES__(' + json + ');})()');
+        if (version !== historyInspectVersion || state.path !== path || session !== activeGuestSession || snapshot !== JSON.stringify(state.patches) || !Array.isArray(issues)) return;
+        historyIssues = issues;
+        changeHistory.render(state.patches, issues);
+      } catch (e) { /* 预览重载期间稍后重新检查。 */ }
+    }, 200);
+  }
+  // 结构或定位属性变化可能影响后续任意选择器，按后续记录保守计数。
+  function affectedHistoryCount(patches, index, childPath) {
+    var target = patches[index], structural = false, selectors = [], later = [], found = false;
+    (childPath || []).forEach(function (part) { target = target && target.patches && target.patches[part]; });
+    function visit(patch) {
+      if (!patch) return;
+      if (patch === target) {
+        found = true;
+        collect(patch);
+        return;
+      }
+      if (patch.type === 'batch') { (patch.patches || []).forEach(visit); return; }
+      if (found) later.push(patch);
+    }
+    function collect(patch) {
+      if (!patch) return;
+      if (patch.type === 'batch') { (patch.patches || []).forEach(collect); return; }
+      if (['insert', 'delete', 'reorder', 'reorder-edge'].indexOf(patch.type) !== -1 ||
+          (patch.type === 'attr' && ['id', 'class'].indexOf(patch.name) !== -1)) structural = true;
+      if (patch.selector) selectors.push(patch.selector);
+    }
+    patches.forEach(visit);
+    return later.filter(function (patch) {
+      var selector = patch.selector || patch.parentSelector;
+      var alreadyInvalid = selector && historyIssues.some(function (issue) { return issue.selector === selector && (issue.reason === 'missing' || issue.reason === 'invalid'); });
+      return !alreadyInvalid && (structural || (!!patch.selector && selectors.indexOf(patch.selector) !== -1));
+    }).length;
+  }
+  async function deleteHistoryPatch(index, childPath) {
+    if (historyBusy || !state.path) return;
+    historyBusy = true;
+    try {
+      var beforeFlush = JSON.stringify(state.patches), originalPath = state.path;
+      await flushPendingProperties();
+      if (originalPath !== state.path || beforeFlush !== JSON.stringify(state.patches)) { setStatus('修改记录已变化，请重试'); return; }
+      var snapshot = JSON.stringify(state.patches), path = state.path, session = activeGuestSession;
+      if (index < 0 || index >= state.patches.length) return;
+      var affected = affectedHistoryCount(state.patches, index, childPath);
+      if (affected && !(api.confirmHistoryDelete && await api.confirmHistoryDelete(affected))) return;
+      if (state.path !== path || activeGuestSession !== session || JSON.stringify(state.patches) !== snapshot) {
+        setStatus('修改记录已变化，请重试'); return;
+      }
+      var next = JSON.parse(snapshot), list = next, positions = [index].concat(childPath || []);
+      for (var i = 0; i < positions.length - 1; i++) {
+        if (!list[positions[i]] || !Array.isArray(list[positions[i]].patches)) return;
+        list = list[positions[i]].patches;
+      }
+      if (positions[positions.length - 1] < 0 || positions[positions.length - 1] >= list.length) return;
+      list.splice(positions[positions.length - 1], 1);
+      if (await replayFrom(next)) setStatus('已删除修改记录，可撤销恢复');
+      else setStatus('修改记录已变化，请重试');
+    } catch (e) { setStatus('删除修改失败：' + e.message); }
+    finally { historyBusy = false; }
+  }
+  $('patch-count').addEventListener('click', function () {
+    if (libraryCollapsed) toggleLibrary();
+    if (panels && panels.showSidebar) panels.showSidebar(2);
+  });
   // 每个原型独立保存辅助线；存储不可用时本次运行仍可使用。
   var guideCache = {}, guideState = { lines: [], visible: true, snap: true }, guideStorageWarned = false;
   function guideKey(path) { return 'proto-editor-guides-v1:' + String(path || '').replace(/\\/g, '/').toLowerCase(); }
@@ -407,8 +495,9 @@
     $('file-path').hidden = !path;
     $('file-path').textContent = path;
     $('file-path').title = path;
-    $('patch-count').textContent = '补丁 ' + state.patches.length +
-      ' · 可撤销 ' + state.undo.length + ' · 可重做 ' + state.redo.length;
+    $('patch-count').textContent = state.patches.length + ' 处修改';
+    $('patch-count').title = '打开修改记录（可撤销 ' + state.undo.length + '，可重做 ' + state.redo.length + '）';
+    refreshChangeHistory();
     $('btn-undo').disabled = state.undo.length === 0;
     $('btn-redo').disabled = state.redo.length === 0;
     $('btn-save').disabled = !state.path;
@@ -610,7 +699,7 @@
     pendingPreviewNavigation = false;
     navigationAway = false;
     previewLoaded = true;
-    injectRuntime();
+    injectRuntime().then(refreshChangeHistory);
     setStatus('已加载：' + (state.path ? state.path.split(/[\\/]/).pop() : '原型'));
     restorePreviewState();
   });
@@ -861,7 +950,7 @@
         $('btn-cancel-place').hidden = true;
       }
     } else if (ch === 'pe-log') {
-      if (d === 'inject-ready') { injectRuntime(); applyModeToWebview(); if (state.clipboard.length) send({ cmd: 'clipboard-set', items: state.clipboard }); restorePreviewState(); }
+      if (d === 'inject-ready') { injectRuntime().then(refreshChangeHistory); applyModeToWebview(); if (state.clipboard.length) send({ cmd: 'clipboard-set', items: state.clipboard }); restorePreviewState(); }
     } else if (ch === 'pe-zoom') {
       // Ctrl + 滚轮由注入层转发；方向只认 in/out，避免误触发其他缩放。
       if (d === 'in') zoomIn();
@@ -1117,7 +1206,7 @@
   async function replayFrom(snapshot) {
     var path = state.path, current = JSON.stringify(state.patches), session = activeGuestSession;
     var view = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
-    if (state.path !== path || activeGuestSession !== session || JSON.stringify(state.patches) !== current) return;
+    if (state.path !== path || activeGuestSession !== session || JSON.stringify(state.patches) !== current) return false;
     state.undo.push(JSON.parse(JSON.stringify(state.patches)));
     state.redo = [];
     undoHistoryIds.push([]);
@@ -1125,6 +1214,7 @@
     redoHistoryIds = [];
     loadPreview(view ? { state: view.state } : (lastGuestView ? { state: lastGuestView } : null));
     refreshCounts();
+    return true;
   }
   async function applyHistory(direction) {
     if (historyBusy) return;

@@ -6,28 +6,36 @@
   'use strict';
   function init(options) {
     var doc = options.document, win = doc.defaultView;
-    function tabs(firstButton, secondButton, firstPanel, secondPanel) {
-      if (!firstButton || !secondButton || !firstPanel || !secondPanel) return;
-      function show(first) {
-        firstPanel.hidden = !first; secondPanel.hidden = first;
-        firstButton.setAttribute('aria-selected', String(first));
-        secondButton.setAttribute('aria-selected', String(!first));
-        firstButton.tabIndex = first ? 0 : -1; secondButton.tabIndex = first ? -1 : 0;
+    // 页签共享键盘操作，支持左栏的三个面板。
+    function tabs(buttons, panels) {
+      if (buttons.some(function (button) { return !button; }) || panels.some(function (panel) { return !panel; })) return null;
+      function show(index) {
+        panels.forEach(function (panel, i) { panel.hidden = i !== index; });
+        buttons.forEach(function (button, i) {
+          button.setAttribute('aria-selected', String(i === index));
+          button.tabIndex = i === index ? 0 : -1;
+        });
       }
-      firstButton.addEventListener('click', function () { show(true); });
-      secondButton.addEventListener('click', function () { show(false); });
-      [firstButton, secondButton].forEach(function (button, index) {
+      buttons.forEach(function (button, index) {
+        button.addEventListener('click', function () { show(index); });
         button.addEventListener('keydown', function (event) {
           if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].indexOf(event.key) < 0) return;
           event.preventDefault();
-          var first = event.key === 'Home' ? true : event.key === 'End' ? false : index !== 0;
-          show(first); (first ? firstButton : secondButton).focus();
+          var next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 :
+            (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+          show(next); buttons[next].focus();
         });
       });
-      show(true);
+      show(0);
+      return show;
     }
-    tabs(doc.getElementById('inspector-tab-design'), doc.getElementById('inspector-tab-interaction'), doc.getElementById('inspector-design'), doc.getElementById('inspector-interaction'));
-    tabs(doc.getElementById('sidebar-tab-components'), doc.getElementById('sidebar-tab-layers'), doc.getElementById('sidebar-components'), doc.getElementById('layers-panel'));
+    tabs([doc.getElementById('inspector-tab-design'), doc.getElementById('inspector-tab-interaction')], [doc.getElementById('inspector-design'), doc.getElementById('inspector-interaction')]);
+    var sidebarButtons = [doc.getElementById('sidebar-tab-components'), doc.getElementById('sidebar-tab-layers')];
+    var sidebarPanels = [doc.getElementById('sidebar-components'), doc.getElementById('layers-panel')];
+    if (doc.getElementById('sidebar-tab-history') && doc.getElementById('change-history')) {
+      sidebarButtons.push(doc.getElementById('sidebar-tab-history')); sidebarPanels.push(doc.getElementById('change-history'));
+    }
+    var showSidebar = tabs(sidebarButtons, sidebarPanels);
     var key = 'proto-editor-inspector-sections-v1', saved = {};
     try { saved = JSON.parse(win.localStorage.getItem(key) || '{}') || {}; } catch (e) { saved = {}; }
     if (typeof saved !== 'object' || Array.isArray(saved)) saved = {};
@@ -45,7 +53,7 @@
       button.addEventListener('click', function () { visible.click(); sync(); });
       visible.addEventListener('change', sync); sync();
     }
-    return { syncGuide: sync };
+    return { syncGuide: sync, showSidebar: showSidebar };
   }
   return { init: init };
 });

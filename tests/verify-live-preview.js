@@ -26,7 +26,7 @@ input('prop-text', 'AB');
 assert.strictEqual(item.textContent, 'AB', 'text immediately previews');
 input('prop-text', 'ABC');
 assert.strictEqual(item.textContent, 'ABC');
-assert.match(el('patch-count').textContent, /补丁 1 · 可撤销 1/, 'typing groups undo history');
+assert.match(el('patch-count').textContent, /1 处修改/, 'typing groups undo history');
 input('prop-left', '20');
 assert.match(item.style.getPropertyValue('translate'), /^20px(?: 0px)?$/, 'X position previews through translate');
 assert.strictEqual(item.style.left, '1px', 'position editing preserves original left');

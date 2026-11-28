@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('pe', {
   saveFile: (payload) => ipcRenderer.invoke('save-file', payload),
   saveFileAs: (payload) => ipcRenderer.invoke('save-file-as', payload),
   confirmPatchIssues: (issues) => ipcRenderer.invoke('confirm-patch-issues', issues),
+  confirmHistoryDelete: (count) => ipcRenderer.invoke('confirm-history-delete', count),
   writePreview: (payload) => ipcRenderer.invoke('write-preview', payload),
   registerPreviewSession: (payload) => ipcRenderer.invoke('register-preview-session', payload),
   cleanupPreview: () => ipcRenderer.invoke('cleanup-preview'),

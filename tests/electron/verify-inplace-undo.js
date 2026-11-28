@@ -89,7 +89,7 @@ app.whenReady().then(async function () {
   })()`);
   await waitFor('连续样式修改', () => guest.executeJavaScript(`document.querySelector('#item').style.width === '160px'`));
   await delay(200);
-  const beforeSaveCount = await win.webContents.executeJavaScript(`Number(document.querySelector('#patch-count').textContent.match(/补丁\\s*(\\d+)/)[1])`);
+  const beforeSaveCount = await win.webContents.executeJavaScript(`Number(document.querySelector('#patch-count').textContent.match(/(\\d+)\\s*处修改/)[1])`);
   await win.webContents.executeJavaScript('document.querySelector("#btn-save").click()');
   await waitFor('保存完成', () => fs.readFileSync(prototype, 'utf8').includes('PROTO_EDITOR_PATCH_START'));
   const saved = fs.readFileSync(prototype, 'utf8').match(/window\.__PROTO_EDITOR_PATCHES__=([\s\S]*?);<\/script>/);

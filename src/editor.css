@@ -501,3 +501,16 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .guide-menu-content { position: absolute; top: calc(100% + 5px); right: 0; width: 210px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px #14252e30; }
 .guide-menu-content label { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 12px; }
 .guide-menu-content .guide-buttons { margin-top: 8px; }
+
+/* 修改记录面板与问题标记。 */
+#patch-count { border: 0; background: transparent; cursor: pointer; padding: 2px 4px; }
+#change-history { overflow-y: auto; }
+.change-history-row { border-bottom: 1px solid var(--border); padding: 7px 0; }
+.change-history-head { display: flex; align-items: flex-start; gap: 3px; }
+.change-history-select { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; border: 0; background: transparent; }
+.change-history-delete, .change-history-toggle { flex: none; padding: 3px 4px; font-size: 11px; }
+.change-history-children { padding-left: 12px; }
+.change-history-child { padding-top: 5px; }
+.change-history-issue { color: #b42318; font-size: 11px; padding: 3px 5px; overflow-wrap: anywhere; }
+.change-history-row.has-issue, .change-history-child.has-issue { border-left: 2px solid #d92d20; }
+.change-history-empty { color: var(--text-muted); font-size: 12px; }

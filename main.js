@@ -468,6 +468,16 @@ ipcMain.handle('confirm-patch-issues', async (event, issues) => {
   return result.response === 1;
 });
 
+// 删除修改前告知可能受影响的后续记录数。
+ipcMain.handle('confirm-history-delete', async (event, count) => {
+  if (!Number.isSafeInteger(count) || count < 1) return false;
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: 'warning', title: '删除修改记录', message: '删除后可能影响后续 ' + count + ' 条修改，是否继续？',
+    buttons: ['取消', '删除'], defaultId: 0, cancelId: 0, noLink: true
+  });
+  return result.response === 1;
+});
+
 ipcMain.handle('notify-save-conflict', async (event, message) => {
   await dialog.showMessageBox(mainWindow, {
     type: 'warning', title: '无法安全保存',
