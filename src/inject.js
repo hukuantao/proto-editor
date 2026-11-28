@@ -1497,21 +1497,141 @@
     emit({ id: uid(), type: 'reorder', parentSelector: makeSelector(p), order: order, hint: hint(el) });
     refreshOverlay();
   }
-  function placeAt(el) {
-    if (!placing || !el) return;
+  var placementMode = 'flow', insertionIndicator = null;
+  // 原型自身的空元素、表单项和编辑器覆盖层不作为放置容器。
+  function placementContainer(point, fallback) {
+    // 覆盖层的手柄可能自行设置 pointer-events:auto，命中检测时连同子节点暂时屏蔽。
+    var layers = document.querySelectorAll('#pe-overlay, #pe-overlay *, #pe-editbox, #pe-editbox *, #pe-guides, #pe-guides *, #pe-snap-guides, #pe-snap-guides *, #pe-selection-box, #pe-insert-indicator, #pe-hover-label, #pe-hover-distance');
+    var prior = Array.prototype.map.call(layers, function (layer) {
+      var value = layer.style.getPropertyValue('pointer-events'), priority = layer.style.getPropertyPriority('pointer-events');
+      layer.style.setProperty('pointer-events', 'none', 'important');
+      return { layer: layer, value: value, priority: priority };
+    });
+    var hit = null;
+    try { hit = document.elementFromPoint ? document.elementFromPoint(point.x, point.y) : fallback; }
+    finally { prior.forEach(function (item) {
+      if (item.value) item.layer.style.setProperty('pointer-events', item.value, item.priority);
+      else item.layer.style.removeProperty('pointer-events');
+    }); }
+    var target = hit || fallback;
+    if (target && target.nodeType !== 1) target = target.parentElement;
+    while (target && target !== document.body && (target.ownerSVGElement ||
+      /^(INPUT|IMG|BR|HR|SELECT|TEXTAREA|OPTION|BUTTON|IFRAME|VIDEO|AUDIO|CANVAS|OBJECT|EMBED|SCRIPT|STYLE|LINK|META|TABLE|THEAD|TBODY|TFOOT|TR|COL|COLGROUP)$/.test(target.tagName) ||
+      (target.id && /^pe-/.test(target.id)))) target = target.parentElement;
+    return target && document.body.contains(target) ? target : document.body;
+  }
+  function placementSlot(parent, point) {
+    var style = window.getComputedStyle(parent), direction = style.flexDirection || 'row';
+    var flex = /flex/.test(style.display);
+    var horizontal = flex && /^row/.test(direction);
+    var reverse = flex && /-reverse$/.test(direction);
+    if (horizontal && style.direction === 'rtl') reverse = !reverse;
+    var children = Array.prototype.map.call(parent.children, function (child, index) {
+      var cs = window.getComputedStyle(child), rect = child.getBoundingClientRect();
+      // 绝对定位和固定定位的子元件不参与布局顺序，不能作为布局插入锚点。
+      if (/^pe-/.test(child.id || '') || cs.display === 'none' || cs.visibility === 'hidden' ||
+          cs.position === 'absolute' || cs.position === 'fixed' || rect.width <= 0 || rect.height <= 0) return null;
+      var order = Number(cs.order || 0);
+      return { node: child, index: index, rect: rect, order: Number.isFinite(order) ? order : 0 };
+    }).filter(Boolean);
+    // Flex 先按 order、再按 DOM 顺序布局，reverse 只改变主轴方向。
+    if (flex) children.sort(function (a, b) { return a.order - b.order || a.index - b.index; });
+    var line = children;
+    if (flex && style.flexWrap && style.flexWrap !== 'nowrap' && children.length) {
+      var cross = horizontal ? point.y : point.x, groups = [];
+      children.forEach(function (item) {
+        var start = horizontal ? item.rect.top : item.rect.left, end = horizontal ? item.rect.bottom : item.rect.right;
+        var group = groups.find(function (candidate) { return Math.min(candidate.end, end) > Math.max(candidate.start, start); });
+        if (!group) { group = { start: start, end: end, items: [] }; groups.push(group); }
+        group.start = Math.min(group.start, start); group.end = Math.max(group.end, end); group.items.push(item);
+      });
+      groups.sort(function (a, b) {
+        var da = cross < a.start ? a.start - cross : cross > a.end ? cross - a.end : 0;
+        var db = cross < b.start ? b.start - cross : cross > b.end ? cross - b.end : 0;
+        return da - db;
+      });
+      line = groups[0].items;
+    }
+    var axis = horizontal ? point.x : point.y, target = null;
+    for (var i = 0; i < line.length; i++) {
+      var rect = line[i].rect;
+      var middle = horizontal ? (rect.left + rect.right) / 2 : (rect.top + rect.bottom) / 2;
+      if (reverse ? axis > middle : axis < middle) { target = line[i]; break; }
+    }
+    var last = line.length ? line[line.length - 1] : null;
+    var following = target || (last ? children[children.indexOf(last) + 1] : null);
+    var boundary = target ? target.rect : (last ? last.rect : parent.getBoundingClientRect());
+    var edge = horizontal ? (target ? (reverse ? boundary.right : boundary.left) : (reverse ? boundary.left : boundary.right)) :
+      (target ? (reverse ? boundary.bottom : boundary.top) : (reverse ? boundary.top : boundary.bottom));
+    // 插到同 order 组的下一个节点之前，或最后一项之后，避免修改已有组件。
+    return { reference: following ? following.node : (last ? last.node.nextSibling : null),
+      order: flex ? (following ? following.order : (last ? last.order : 0)) : null,
+      horizontal: horizontal, edge: edge, rect: boundary };
+  }
+  function hideInsertionIndicator() { if (insertionIndicator) insertionIndicator.style.display = 'none'; }
+  function showInsertionIndicator(point, fallback) {
+    if (placementMode !== 'flow') { hideInsertionIndicator(); return; }
+    var parent = placementContainer(point, fallback), slot = placementSlot(parent, point), rect = slot.rect;
+    if (!insertionIndicator) {
+      insertionIndicator = document.createElement('div'); insertionIndicator.id = 'pe-insert-indicator';
+      insertionIndicator.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;background:#087e72;box-shadow:0 0 0 1px white;';
+      document.documentElement.appendChild(insertionIndicator);
+    }
+    insertionIndicator.style.display = 'block';
+    insertionIndicator.style.left = (slot.horizontal ? slot.edge : rect.left) + 'px';
+    insertionIndicator.style.top = (slot.horizontal ? rect.top : slot.edge) + 'px';
+    insertionIndicator.style.width = (slot.horizontal ? 3 : Math.max(12, rect.width)) + 'px';
+    insertionIndicator.style.height = (slot.horizontal ? Math.max(12, rect.height) : 3) + 'px';
+  }
+  function insertComponent(component, point, fallback) {
+    var parent = placementContainer(point, fallback), original = parent;
+    if (isLayerLocked(parent) || isLayerHidden(parent)) { ipcRenderer.sendToHost('pe-status', '目标容器已锁定或隐藏，无法放置组件', guestSession); return false; }
+    if (placementMode === 'free') {
+      while (parent !== document.body && (!window.getComputedStyle(parent).position || window.getComputedStyle(parent).position === 'static')) parent = parent.parentElement;
+      if (parent !== original) ipcRenderer.sendToHost('pe-status', '目标容器未定位，已放入最近的定位祖先或画布', guestSession);
+      if (isLayerLocked(parent) || isLayerHidden(parent)) { ipcRenderer.sendToHost('pe-status', '定位祖先已锁定或隐藏，无法放置组件', guestSession); return false; }
+    }
+    var wrap = document.createElement('div'); wrap.innerHTML = component.html;
+    var nodes = Array.prototype.slice.call(wrap.children);
+    if (!nodes.length) { ipcRenderer.sendToHost('pe-status', '组件内容无效，无法放置', guestSession); return false; }
+    var slot = placementMode === 'flow' ? placementSlot(parent, point) : null;
+    var reference = slot ? slot.reference : null;
     beginHistory();
-    var parent = el;
-    var wrap = document.createElement('div');
-    wrap.innerHTML = placing.html;
-    var nodes = Array.prototype.slice.call(wrap.childNodes);
-    var index = parent.childNodes.length;
-    nodes.forEach(function (n) { parent.appendChild(n); });
-    emit({ id: uid(), type: 'insert', parentSelector: makeSelector(parent), index: index, html: placing.html, hint: placing.name });
-    setPlacing(null);
-    refreshOverlay();
+    var patches = [], last = null;
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i], id = uid();
+      node.setAttribute('data-pe-insert', id);
+      if (placementMode === 'free') { node.style.position = 'absolute'; node.style.left = '0px'; node.style.top = '0px'; node.style.margin = '0'; }
+      var index = reference ? Array.prototype.indexOf.call(parent.childNodes, reference) : parent.childNodes.length;
+      parent.insertBefore(node, reference);
+      if (slot && slot.order !== null && Number(window.getComputedStyle(node).order || 0) !== slot.order) {
+        // 新节点跟随相邻 flex 项的 order，已有节点及其样式不变。
+        node.style.setProperty('order', String(slot.order));
+        if (Number(window.getComputedStyle(node).order || 0) !== slot.order) node.style.setProperty('order', String(slot.order), 'important');
+      }
+      if (placementMode === 'free') {
+        var rect = node.getBoundingClientRect(), delta = parentDelta(node, point.x - rect.left, point.y - rect.top);
+        if (!delta) {
+          nodes.slice(0, i + 1).forEach(function (inserted) { inserted.remove(); });
+          ipcRenderer.sendToHost('pe-status', '目标容器的变换无法换算，无法放置组件', guestSession); return false;
+        }
+        node.style.left = delta.x + 'px'; node.style.top = delta.y + 'px';
+      }
+      patches.push({ id: id, type: 'insert', parentSelector: makeSelector(parent), index: index, html: node.outerHTML, hint: component.name });
+      last = node;
+    }
+    emit(patches.length === 1 ? patches[0] : { id: uid(), type: 'batch', patches: patches, hint: component.name });
+    hideInsertionIndicator();
+    select(last); refreshOverlay();
+    return true;
+  }
+  function placeAt(el, event) {
+    if (!placing || !el) return;
+    if (insertComponent(placing, { x: event.clientX, y: event.clientY }, el)) setPlacing(null);
   }
   function setPlacing(v) {
     placing = v;
+    if (!v) hideInsertionIndicator();
     document.documentElement.classList.toggle('pe-placing', !!v);
     ipcRenderer.sendToHost('pe-placing', v ? v.name : null, guestSession);
   }
@@ -1644,31 +1764,16 @@
     if (!componentDrag || interactMode || panMode || editing || !e.dataTransfer) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
+    showInsertionIndicator({ x: e.clientX, y: e.clientY }, e.target);
   }
   function onComponentDrop(e) {
     if (!componentDrag || interactMode || panMode || editing || !e.dataTransfer) return;
     if (e.dataTransfer.getData('text/plain') !== 'PE_COMPONENT:' + componentDrag.token) return;
-    beginHistory();
     e.preventDefault(); e.stopPropagation();
     var component = componentDrag;
     componentDrag = null;
-    var wrap = document.createElement('div');
-    wrap.innerHTML = component.html;
-    var node = wrap.firstElementChild;
-    if (!node) return;
-    var id = uid();
-    var index = document.body.childNodes.length;
-    node.style.position = 'absolute';
-    node.style.left = '0px'; node.style.top = '0px'; node.style.margin = '0';
-    node.setAttribute('data-pe-insert', id);
-    document.body.appendChild(node);
-    // 使用实际渲染坐标换算定位，兼容滚动及 body 自身的定位偏移。
-    var rect = node.getBoundingClientRect();
-    node.style.left = (e.clientX - rect.left) + 'px';
-    node.style.top = (e.clientY - rect.top) + 'px';
-    emit({ id: id, type: 'insert', parentSelector: 'body', index: index, html: node.outerHTML, hint: component.name });
+    insertComponent(component, { x: e.clientX, y: e.clientY }, e.target);
     setPlacing(null);
-    select(node);
   }
 
   function uid() { return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -1690,6 +1795,13 @@
     }
     if (editing) return;
     var t = e.target;
+    if (placing && !panMode) {
+      // 放置时优先穿透编辑器覆盖层，再按实际鼠标坐标定位容器。
+      e.preventDefault(); e.stopPropagation();
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      placeAt(t && t.nodeType === 1 ? t : t && t.parentElement, e);
+      return;
+    }
     if (pickingInteractionTarget) {
       e.preventDefault(); e.stopPropagation();
       if (e.stopImmediatePropagation) e.stopImmediatePropagation();
@@ -1706,10 +1818,6 @@
     e.preventDefault();
     e.stopPropagation();
     if (e.stopImmediatePropagation) e.stopImmediatePropagation();
-    if (placing) {
-      placeAt(t.nodeType === 1 ? t : t.parentElement);
-      return;
-    }
     if (t && ((typeof isLayerLocked === 'function' && isLayerLocked(t)) || (typeof isLayerHidden === 'function' && isLayerHidden(t)))) return;
     if (e.shiftKey) { toggleMulti(t.nodeType === 1 ? t : t.parentElement); return; }
     select(t.nodeType === 1 ? t : t.parentElement);
@@ -1961,12 +2069,16 @@
       case 'layout-grid': showLayoutGrid = !!cmd.on; renderLayoutVisuals(); break;
       case 'layout-ruler': showLayoutRuler = !!cmd.on; renderLayoutVisuals(); break;
       case 'layout-distance': showLayoutDistance = !!cmd.on; if (!showLayoutDistance) clearLayoutDistance(); break;
-      case 'place': setPlacing({ html: cmd.html, name: cmd.name }); break;
+      case 'placement-mode': placementMode = (cmd.placementMode || cmd.mode) === 'free' ? 'free' : 'flow'; hideInsertionIndicator(); break;
+      case 'place':
+        placementMode = cmd.placementMode === 'free' ? 'free' : 'flow';
+        setPlacing({ html: cmd.html, name: cmd.name }); break;
       case 'prepare-component-drag':
+        placementMode = cmd.placementMode === 'free' ? 'free' : 'flow';
         componentDrag = { token: cmd.token, html: cmd.html, name: cmd.name };
         break;
       case 'clear-component-drag':
-        if (componentDrag && componentDrag.token === cmd.token) componentDrag = null;
+        if (componentDrag && componentDrag.token === cmd.token) { componentDrag = null; hideInsertionIndicator(); }
         break;
       case 'cancel-place': setPlacing(null); break;
       case 'delete': removeSelected(); break;
@@ -2097,9 +2209,9 @@
     document.documentElement.appendChild(guidesRoot);
     renderManualGuides();
     // 在 window 捕获阶段接管参考线，先于原型注册在 document 上的捕获监听器。
-    window.addEventListener('mousedown', function (e) { var line = guideElement(e.target); if (line) beginGuideDrag(e, line); }, true);
-    window.addEventListener('click', function (e) { if (guideElement(e.target)) stopGuideEvent(e); }, true);
-    window.addEventListener('dblclick', function (e) { if (guideElement(e.target)) onDblClickCapture(e); }, true);
+    window.addEventListener('mousedown', function (e) { var line = guideElement(e.target); if (line && !placing) beginGuideDrag(e, line); }, true);
+    window.addEventListener('click', function (e) { if (!placing && guideElement(e.target)) stopGuideEvent(e); }, true);
+    window.addEventListener('dblclick', function (e) { if (!placing && guideElement(e.target)) onDblClickCapture(e); }, true);
     document.addEventListener('mousemove', guideMouseMove, true);
     document.addEventListener('mousemove', scheduleLayoutDistance, true);
     document.addEventListener('mouseup', clearLayoutDistance, true);
@@ -2134,6 +2246,10 @@
     document.addEventListener('wheel', onWheelCapture, { capture: true, passive: false });
     document.addEventListener('dragover', onComponentDragOver, true);
     document.addEventListener('drop', onComponentDrop, true);
+    document.addEventListener('dragleave', function (e) { if (componentDrag && !e.relatedTarget) hideInsertionIndicator(); }, true);
+    document.addEventListener('mousemove', function (e) {
+      if (placing && !interactMode && !panMode && !editing) showInsertionIndicator({ x: e.clientX, y: e.clientY }, e.target);
+    }, true);
     document.addEventListener('dblclick', onDblClickCapture, true);
     document.addEventListener('mouseover', onMouseOver, true);
     document.addEventListener('mouseout', onMouseOut, true);
@@ -2148,7 +2264,7 @@
     window.addEventListener('resize', renderLayoutVisuals);
     overlay.addEventListener('mousedown', function (e) {
       var h = e.target.getAttribute && e.target.getAttribute('data-h');
-      if (h) startDrag(e, h);
+      if (h && !placing) startDrag(e, h);
     }, true);
     // 平移模式下不接管拖拽：画布由宿主移动 webview，这里只负责屏蔽点击选中。
     // 原型 render() 整体替换内容区后，选中元素会被重建：按选择器重新定位覆盖层。

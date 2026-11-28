@@ -185,6 +185,16 @@
     var meta = COMPONENT_CATEGORIES[c.name] || [c.category || '其他', c.icon || '◇'];
     c.category = meta[0]; c.icon = meta[1];
   });
+  // 放置模式是编辑器偏好，不写入原型文件。
+  var placementMode = 'flow', placementModeKey = 'proto-editor-placement-mode-v1';
+  try { if (window.localStorage.getItem(placementModeKey) === 'free') placementMode = 'free'; } catch (e) { /* 存储不可用时采用默认模式。 */ }
+  $('placement-free').checked = placementMode === 'free';
+  $('placement-free').addEventListener('change', function () {
+    placementMode = this.checked ? 'free' : 'flow';
+    try { window.localStorage.setItem(placementModeKey, placementMode); }
+    catch (e) { setStatus('放置模式无法保存，仅本次运行有效'); }
+    send({ cmd: 'placement-mode', mode: placementMode });
+  });
   var componentLibrary = window.PEComponentLibrary.createLibrary({
     document: document, list: $('component-list'), search: $('component-search'), components: COMPONENTS,
     onActivate: function (c) {
@@ -192,7 +202,7 @@
       if (mode !== 'edit') setMode('edit');
       state.placing = c;
       $('btn-cancel-place').hidden = false;
-      send({ cmd: 'place', html: c.html, name: c.name });
+      send({ cmd: 'place', html: c.html, name: c.name, placementMode: placementMode });
       setStatus('请在原型中点击放置「' + c.name + '」');
     },
     onDragStart: function (c, e) {
@@ -200,7 +210,7 @@
       if (mode !== 'edit') setMode('edit');
       send({ cmd: 'cancel-place' });
       var token = Date.now().toString(36) + Math.random().toString(36).slice(2);
-      send({ cmd: 'prepare-component-drag', token: token, html: c.html, name: c.name });
+      send({ cmd: 'prepare-component-drag', token: token, html: c.html, name: c.name, placementMode: placementMode });
       e.dataTransfer.effectAllowed = 'copy';
       e.dataTransfer.setData('text/plain', 'PE_COMPONENT:' + token);
       setStatus('拖动「' + c.name + '」到画布放置');

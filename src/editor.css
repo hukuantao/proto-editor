@@ -198,6 +198,7 @@ input::file-selector-button {
   background: var(--surface-subtle);
 }
 .layers-panel { margin-bottom: 10px; }
+.placement-option { display: flex; align-items: center; gap: 5px; margin: 0 0 8px; font-size: 11px; color: var(--muted); }
 .guide-panel { margin-bottom: 12px; }
 :where(.layers-panel, .guide-panel, #appearance-mount details) summary {
   padding: 8px 0;

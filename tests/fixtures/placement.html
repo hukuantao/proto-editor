@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>组件放置测试</title>
+  <style>
+    body { margin: 0; }
+    #row { display: flex; gap: 80px; width: 360px; padding: 10px; background: #eee; }
+    #row > .item { width: 80px; height: 50px; background: #ccc; flex: none; }
+    #click-target { position: absolute; top: 0; left: 420px; width: 180px; height: 90px; background: #fee; }
+    #click-input { width: 80px; height: 30px; }
+    #card { position: relative; margin: 24px 30px; width: 300px; height: 180px; background: #def; overflow: auto; }
+    #static-child { width: 160px; height: 80px; margin: 18px; background: #bcd; }
+  </style>
+</head>
+<body>
+  <div id="row">
+    <div id="first" class="item">第一项</div>
+    <div id="second" class="item">第二项</div>
+  </div>
+  <div id="click-target"><input id="click-input" value="禁止嵌套"></div>
+  <div id="card"><div id="static-child"><img id="void" alt="目标" style="width:40px;height:30px"></div></div>
+</body>
+</html>
