@@ -40,8 +40,10 @@
     <div id="sidebar-components" role="tabpanel" aria-labelledby="sidebar-tab-components">
       <p class="hint">拖动组件到画布，或点击组件后在原型中放置。</p>
       <label class="placement-option"><input id="placement-free" type="checkbox"> 自由定位</label>
+      <label class="placement-option"><input id="theme-use-prototype" type="checkbox"> 使用原型主色</label>
       <input id="component-search" class="component-search" type="search" placeholder="搜索组件" aria-label="搜索组件">
       <div class="lib-foot"><button id="btn-cancel-place" hidden>取消放置</button></div>
+      <p class="hint">我的组件样式来自当前原型，放入其他原型时可能需要调整。</p>
       <div class="component-list" id="component-list"></div>
     </div>
     <div class="layers-panel" id="layers-panel" role="tabpanel" aria-labelledby="sidebar-tab-layers" hidden>
@@ -208,6 +210,7 @@
         </div>
       </div>
       </details>
+      <button id="btn-save-component" type="button" class="block">存为组件</button>
       <button id="btn-delete" class="danger block">删除元素</button>
       </div>
       <div id="inspector-interaction" role="tabpanel" aria-labelledby="inspector-tab-interaction" hidden>
@@ -238,6 +241,18 @@
   <span id="tip">编辑模式：单击选中 · 双击改文字 · 拖拽移动 · 拉手柄缩放 · Delete 删除　|　交互模式：原型按钮可正常点击　|　快捷键：F1 帮助</span>
 </footer>
 <!-- 快捷键设置窗口：默认隐藏，由 editor.js 打开/关闭。 -->
+<div id="custom-component-mask" class="modal-mask" hidden>
+  <section class="modal custom-component-dialog" role="dialog" aria-modal="true" aria-labelledby="custom-component-title">
+    <header class="modal-head"><h2 id="custom-component-title">存为组件</h2><button id="custom-component-close" type="button" aria-label="关闭">×</button></header>
+    <p class="modal-tip" id="custom-component-tip">样式来自当前原型，放入其他原型时可能需要调整。</p>
+    <div class="custom-component-fields" id="custom-component-fields">
+      <label for="custom-component-name">组件名称</label><input id="custom-component-name" maxlength="100" type="text">
+      <label for="custom-component-category">分类</label><input id="custom-component-category" list="custom-component-categories" maxlength="100" type="text"><datalist id="custom-component-categories"><option value="常用"><option value="表单"><option value="布局"><option value="展示"></datalist>
+    </div>
+    <small id="custom-component-error" class="field-error" role="status" hidden></small>
+    <footer class="modal-foot"><button id="custom-component-cancel" type="button">取消</button><button id="custom-component-submit" type="button" class="primary">保存</button></footer>
+  </section>
+</div>
 <div id="shortcut-mask" class="modal-mask" hidden>
   <section id="shortcut-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="shortcut-title">
     <header class="modal-head">
@@ -256,6 +271,7 @@
   </section>
 </div>
 <script src="shortcuts.js"></script>
+<script src="theme-controls.js"></script>
 <script src="component-library.js"></script>
 <script src="component-extra.js"></script>
 <script src="layers-panel.js"></script>

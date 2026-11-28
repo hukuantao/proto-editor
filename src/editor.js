@@ -238,6 +238,26 @@
     var meta = COMPONENT_CATEGORIES[c.name] || [c.category || '其他', c.icon || '◇'];
     c.category = meta[0]; c.icon = meta[1];
   });
+  // 主题色偏好只影响新插入的内置组件，不写入原型设置。
+  var prototypeThemeColor = null, usePrototypeTheme = false;
+  var themeSwitch = $('theme-use-prototype'), themeKey = 'proto-editor-use-prototype-theme-v1';
+  try { usePrototypeTheme = window.localStorage.getItem(themeKey) === 'true'; } catch (e) { /* 存储不可用时沿用默认设置。 */ }
+  if (themeSwitch) {
+    themeSwitch.checked = usePrototypeTheme;
+    themeSwitch.addEventListener('change', function () {
+      usePrototypeTheme = this.checked;
+      try { window.localStorage.setItem(themeKey, String(usePrototypeTheme)); } catch (e) { setStatus('主色设置无法保存，仅本次运行有效'); }
+      if (usePrototypeTheme && !prototypeThemeColor) setStatus('尚未识别原型主色，继续使用默认颜色');
+      refreshThemePlacement();
+    });
+  }
+  function themeComponentHtml(component) {
+    return usePrototypeTheme && prototypeThemeColor && !component.custom && window.PEThemeControls
+      ? window.PEThemeControls.apply(component.html, prototypeThemeColor, document) : component.html;
+  }
+  function refreshThemePlacement() {
+    if (state.placing && state.path) send({ cmd: 'place', html: themeComponentHtml(state.placing), name: state.placing.name, custom: !!state.placing.custom, namespace: state.placing.namespace || '', placementMode: placementMode });
+  }
   // 放置模式是编辑器偏好，不写入原型文件。
   var placementMode = 'flow', placementModeKey = 'proto-editor-placement-mode-v1';
   try { if (window.localStorage.getItem(placementModeKey) === 'free') placementMode = 'free'; } catch (e) { /* 存储不可用时采用默认模式。 */ }
@@ -255,7 +275,7 @@
       if (mode !== 'edit') setMode('edit');
       state.placing = c;
       $('btn-cancel-place').hidden = false;
-      send({ cmd: 'place', html: c.html, name: c.name, placementMode: placementMode });
+      send({ cmd: 'place', html: themeComponentHtml(c), name: c.name, custom: !!c.custom, namespace: c.namespace || '', placementMode: placementMode });
       setStatus('请在原型中点击放置「' + c.name + '」');
     },
     onDragStart: function (c, e) {
@@ -263,7 +283,7 @@
       if (mode !== 'edit') setMode('edit');
       send({ cmd: 'cancel-place' });
       var token = Date.now().toString(36) + Math.random().toString(36).slice(2);
-      send({ cmd: 'prepare-component-drag', token: token, html: c.html, name: c.name, placementMode: placementMode });
+      send({ cmd: 'prepare-component-drag', token: token, html: themeComponentHtml(c), name: c.name, custom: !!c.custom, namespace: c.namespace || '', placementMode: placementMode });
       e.dataTransfer.effectAllowed = 'copy';
       e.dataTransfer.setData('text/plain', 'PE_COMPONENT:' + token);
       setStatus('拖动「' + c.name + '」到画布放置');
@@ -271,7 +291,9 @@
     },
     onDragEnd: function (c, e, token) {
       if (token) setTimeout(function () { send({ cmd: 'clear-component-drag', token: token }); }, 500);
-    }
+    },
+    onRename: function (c) { openCustomComponentDialog('rename', c); },
+    onDelete: function (c) { openCustomComponentDialog('delete', c); }
   });
 
   function send(cmd) {
@@ -282,6 +304,7 @@
     var current = state.selected;
     try { await flushPendingProperties(); } catch (e) { setStatus(e.message); return; }
     if (current !== state.selected) return;
+    if (action === 'save-component') { await captureCustomComponent(); return; }
     if (action === 'copy-style' || action === 'paste-style') {
       var styleButton = $(action === 'copy-style' ? 'appearance-copy' : 'appearance-paste');
       if (styleButton) styleButton.click();
@@ -420,6 +443,70 @@
       if (request === pagesRequest && state.path === source) { pagesPanel.setPages([], ''); setStatus(e.message); }
     }
   }
+  // 自定义组件只存清理后的克隆，不改动画布中的原节点。
+  var customComponentMode = '', customComponentItem = null, customComponentHtml = '', customComponentNamespace = '', customComponentBusy = false;
+  async function refreshCustomComponents() {
+    if (!api.listCustomComponents) return;
+    try {
+      var result = await api.listCustomComponents();
+      if (result && result.ok) componentLibrary.setCustom(result.components);
+      else if (result && result.error) setStatus(result.error);
+    } catch (e) { setStatus('读取自定义组件失败：' + e.message); }
+  }
+  function closeCustomComponentDialog() {
+    if (customComponentBusy) return;
+    $('custom-component-mask').hidden = true; customComponentMode = ''; customComponentItem = null; customComponentHtml = ''; customComponentNamespace = '';
+  }
+  function openCustomComponentDialog(mode, item, html, namespace) {
+    customComponentMode = mode; customComponentItem = item || null; customComponentHtml = html || ''; customComponentNamespace = namespace || '';
+    $('custom-component-title').textContent = mode === 'save' ? '存为组件' : mode === 'rename' ? '重命名组件' : '删除组件';
+    $('custom-component-tip').textContent = mode === 'delete' ? '确定删除「' + item.name + '」？' : '样式来自当前原型，放入其他原型时可能需要调整。';
+    $('custom-component-fields').hidden = mode === 'delete';
+    $('custom-component-name').value = item ? item.name : '';
+    $('custom-component-category').value = item ? item.category : '常用';
+    $('custom-component-error').hidden = true;
+    $('custom-component-submit').textContent = mode === 'delete' ? '删除' : '保存';
+    $('custom-component-mask').hidden = false;
+    (mode === 'delete' ? $('custom-component-submit') : $('custom-component-name')).focus();
+  }
+  async function captureCustomComponent() {
+    var current = state.selected, path = state.path, session = activeGuestSession;
+    if (!current || !current.selector || !path) { setStatus('请先选择要保存的元件'); return; }
+    try {
+      await flushPendingProperties();
+      if (current !== state.selected || path !== state.path || session !== activeGuestSession) { setStatus('选区已变化，请重试'); return; }
+      var result = await historyRequest({ cmd: 'component-capture', selector: current.selector }, 'pe-component-captured');
+      if (current !== state.selected || path !== state.path || session !== activeGuestSession) { setStatus('选区已变化，请重试'); return; }
+      if (!result || !result.ok || !result.html) { setStatus('元件已失效，无法存为组件'); return; }
+      openCustomComponentDialog('save', null, result.html, result.namespace);
+    } catch (e) { setStatus('存为组件失败：' + e.message); }
+  }
+  $('btn-save-component').addEventListener('click', captureCustomComponent);
+  $('custom-component-close').addEventListener('click', closeCustomComponentDialog);
+  $('custom-component-cancel').addEventListener('click', closeCustomComponentDialog);
+  $('custom-component-submit').addEventListener('click', async function () {
+    if (customComponentBusy || !customComponentMode) return;
+    var name = $('custom-component-name').value.trim(), category = $('custom-component-category').value.trim();
+    if (customComponentMode !== 'delete' && (!name || !category)) {
+      $('custom-component-error').textContent = '请填写组件名称和分类'; $('custom-component-error').hidden = false; return;
+    }
+    customComponentBusy = true; this.disabled = true;
+    try {
+      var result;
+      if (customComponentMode === 'save') result = await api.saveCustomComponent({ name: name, category: category, html: customComponentHtml, namespace: customComponentNamespace });
+      else if (customComponentMode === 'rename') result = await api.renameCustomComponent({ id: customComponentItem.id, name: name, category: category });
+      else result = await api.deleteCustomComponent(customComponentItem.id);
+      if (!result || !result.ok) throw new Error(result && result.error || '操作失败');
+      setStatus(customComponentMode === 'delete' ? '已删除组件' : '组件已保存');
+      customComponentBusy = false; closeCustomComponentDialog();
+      await refreshCustomComponents();
+    } catch (e) { $('custom-component-error').textContent = e.message; $('custom-component-error').hidden = false; setStatus(e.message); }
+    finally { customComponentBusy = false; this.disabled = false; }
+  });
+  document.addEventListener('keydown', function (event) {
+    if (!$('custom-component-mask').hidden && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeCustomComponentDialog(); }
+  }, true);
+  refreshCustomComponents();
   // 每个原型独立保存辅助线；存储不可用时本次运行仍可使用。
   var guideCache = {}, guideState = { lines: [], visible: true, snap: true }, guideStorageWarned = false;
   function guideKey(path) { return 'proto-editor-guides-v1:' + String(path || '').replace(/\\/g, '/').toLowerCase(); }
@@ -503,9 +590,38 @@
   function isDirty() {
     return JSON.stringify(state.patches) !== state.savedPatches;
   }
+  // 所有恢复快照读写串行执行，防止保存后的旧写入重新生成恢复文件。
+  var recoveryQueue = Promise.resolve(), recoveryObservedPath = '', recoveryObservedDirty = false;
+  function queueRecovery(task) {
+    recoveryQueue = recoveryQueue.then(task, task).catch(function () { /* 主进程已记录恢复文件错误。 */ });
+    return recoveryQueue;
+  }
+  function clearRecovery(path, savedAt) {
+    if (!path || typeof api.clearRecovery !== 'function') return Promise.resolve();
+    return queueRecovery(function () { return api.clearRecovery({ path: path, expectedSavedAt: savedAt }); });
+  }
+  function writeRecovery() {
+    if (!state.path || !isDirty() || typeof api.writeRecovery !== 'function') return Promise.resolve();
+    var path = state.path, revision = state.revision;
+    return queueRecovery(function () {
+      if (state.path !== path || state.revision !== revision || !isDirty()) return;
+      return api.writeRecovery({ path: path, revision: revision, patches: JSON.parse(JSON.stringify(state.patches)), savedAt: Date.now() });
+    });
+  }
+  function observeRecovery(path, dirty) {
+    // 撤销回保存状态后不应再次提示已不存在的修改。
+    if (path && path === recoveryObservedPath && recoveryObservedDirty && !dirty) clearRecovery(path);
+    recoveryObservedPath = path; recoveryObservedDirty = dirty;
+  }
+  function activeRecovery(path) {
+    if (api.setRecoveryActive) api.setRecoveryActive(path || '');
+  }
+  if (typeof api.writeRecovery === 'function') setInterval(writeRecovery, 10000);
+
   function refreshCounts() {
     var dirty = isDirty();
     var path = state.path || '';
+    observeRecovery(path, dirty);
     $('canvas').classList.toggle('has-document', !!path);
     $('canvas-empty').hidden = !!path;
     $('document-name').textContent = path ? path.split(/[\\/]/).pop() : '画布';
@@ -623,6 +739,7 @@
     setStatus('正在查看跳转页面，可点击“返回原预览”继续编辑');
   }
   function loadPreview(restore) {
+    prototypeThemeColor = null;
     if (contextMenu) contextMenu.hide();
     pendingHistoryRestore = restore || null;
     previewLoaded = false;
@@ -718,6 +835,7 @@
     pendingPreviewNavigation = false;
     navigationAway = false;
     previewLoaded = true;
+    send({ cmd: 'get-prototype-theme' });
     injectRuntime().then(refreshChangeHistory);
     setStatus('已加载：' + (state.path ? state.path.split(/[\\/]/).pop() : '原型'));
     restorePreviewState();
@@ -728,7 +846,7 @@
 
   var documentOperation = 0;
   async function doOpen(recentPath, sibling) {
-    var operation = ++documentOperation;
+    var operation = ++documentOperation, discardedCurrent = false;
     // 任何一步失败都要在状态栏可见，避免再次出现“点了没反应”的观感。
     setStatus('正在打开原型…');
     try {
@@ -740,6 +858,7 @@
         if (choice === 'cancel' || !choice) { setStatus('已取消打开'); return false; }
         if (choice === 'save' && !await doSave()) return false;
         if (choice !== 'save' && choice !== 'discard') return false;
+        discardedCurrent = choice === 'discard';
         if (typeof flushPendingProperties === 'function') await flushPendingProperties();
         if (operation !== documentOperation) return false;
         if (choice === 'save' && isDirty()) { setStatus('保存期间产生了新的修改，请重试打开'); return false; }
@@ -757,6 +876,24 @@
       if (state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) {
         setStatus('打开期间产生了新的修改，已保留当前内容，请重试'); return false;
       }
+      // 在提交切换之前检查恢复快照，取消或迟到的确认不会改变当前文档。
+      var recovery = null, recoveryChoice = '', recoveryPath = r.path, discardedSamePath = false;
+      if (discardedCurrent && state.path) {
+        // 与主进程使用相同的平台路径规则，避免 Windows 大小写差异重复提示。
+        discardedSamePath = typeof api.sameRecoveryPath === 'function'
+          ? await api.sameRecoveryPath(state.path, r.path) : state.path === r.path;
+        if (operation !== documentOperation || state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) return false;
+      }
+      if (!discardedSamePath && api.readRecovery && api.confirmRecovery) {
+        await recoveryQueue;
+        recovery = await api.readRecovery(recoveryPath);
+        if (operation !== documentOperation || state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) return false;
+        if (recovery && Array.isArray(recovery.patches)) {
+          recoveryChoice = await api.confirmRecovery({ count: recovery.patches.length, conflict: recovery.revision !== r.revision });
+          if (operation !== documentOperation || state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) return false;
+          if (recoveryChoice !== 'restore' && recoveryChoice !== 'discard') { setStatus('已取消打开'); return false; }
+        }
+      }
       var base = r.path.split(/[\\/]/).pop();
       var previousPath = state.path, previousRevision = state.revision, previousPatches = JSON.stringify(state.patches);
       var wp = await api.writePreview({
@@ -768,7 +905,10 @@
       if (state.path !== r.path) { state.clipboard = []; lastGuestView = null; }
       var sameDocumentView = state.path === r.path ? await historyRequest({ cmd: 'history-capture' }, 'pe-history-state') : null;
       if (operation !== documentOperation || state.path !== previousPath || state.revision !== previousRevision || JSON.stringify(state.patches) !== previousPatches) return;
+      if (discardedCurrent && previousPath) clearRecovery(previousPath);
+      if (recoveryChoice === 'discard') clearRecovery(recoveryPath, recovery.savedAt);
       state.path = r.path;
+      activeRecovery(state.path);
       refreshPages();
       restoreGuides(r.path);
       if (layersPanel) layersPanel.restore(r.path);
@@ -776,6 +916,7 @@
       state.patches = Array.isArray(r.patches) ? r.patches : [];
       state.revision = r.revision || '';
       state.savedPatches = JSON.stringify(state.patches);
+      if (recoveryChoice === 'restore') state.patches = recovery.patches;
       state.undo = []; state.redo = [];
       showSelection(null);
       undoHistoryIds = []; redoHistoryIds = [];
@@ -788,7 +929,7 @@
       if (wp && wp.direct) note = '（预览文件无法写入，已直接加载原文件）';
       else if (wp && wp.fallback) note = '（原目录不可写，预览改用临时文件，相对资源可能缺失）';
       if (guideStorageWarned) note += '（辅助线存储不可用，仅本次运行有效）';
-      setStatus('已打开：' + base + note);
+      setStatus((recoveryChoice === 'restore' ? '已恢复未保存的修改：' : '已打开：') + base + note);
       return true;
     } catch (e) {
       setResult('打开失败：' + ((e && e.message) || e), true);
@@ -831,6 +972,7 @@
       if (operation !== documentOperation || state.path !== sourcePath || state.revision !== expectedRevision || JSON.stringify(state.patches) !== expectedPatches) throw new Error('刷新期间发生了新的编辑，已保留当前内容，请重试');
       var viewState = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
       if (operation !== documentOperation || state.path !== sourcePath || state.revision !== expectedRevision || JSON.stringify(state.patches) !== expectedPatches) throw new Error('刷新期间发生了新的编辑，已保留当前内容，请重试');
+      clearRecovery(sourcePath);
       state.clean = r.clean;
       state.patches = Array.isArray(r.patches) ? r.patches : [];
       state.savedPatches = JSON.stringify(state.patches);
@@ -892,7 +1034,7 @@
         wv.style.pointerEvents = '';
       } else if (activeGuestSession !== guestSession) return;
     }
-    if (ch === 'pe-history-result' || ch === 'pe-history-state') {
+    if (ch === 'pe-history-result' || ch === 'pe-history-state' || ch === 'pe-component-captured') {
       var pending = d && historyRequests[d.request];
       if (pending && pending.channel === ch && pending.session === activeGuestSession) pending.resolve(d);
       return;
@@ -950,6 +1092,10 @@
         guideState.lines = d.filter(function (g) { return g && (g.axis === 'x' || g.axis === 'y') && Number.isFinite(g.position); }).map(function (g) { return { axis: g.axis, position: g.position }; });
         persistGuides();
       }
+    } else if (ch === 'pe-theme-color') {
+      prototypeThemeColor = window.PEThemeControls ? window.PEThemeControls.normalize(d, document) : null;
+      if (themeSwitch) themeSwitch.title = prototypeThemeColor ? '原型主色：' + prototypeThemeColor : '未识别主色，将使用内置颜色';
+      refreshThemePlacement();
     } else if (ch === 'pe-contextmenu') {
       if (contextMenu) contextMenu.show(d, wv, state.zoom);
     } else if (ch === 'pe-context-dismiss') {
@@ -970,7 +1116,7 @@
         $('btn-cancel-place').hidden = true;
       }
     } else if (ch === 'pe-log') {
-      if (d === 'inject-ready') { injectRuntime().then(refreshChangeHistory); applyModeToWebview(); if (state.clipboard.length) send({ cmd: 'clipboard-set', items: state.clipboard }); restorePreviewState(); }
+      if (d === 'inject-ready') { injectRuntime().then(refreshChangeHistory); applyModeToWebview(); send({ cmd: 'get-prototype-theme' }); if (state.clipboard.length) send({ cmd: 'clipboard-set', items: state.clipboard }); restorePreviewState(); }
     } else if (ch === 'pe-zoom') {
       // Ctrl + 滚轮由注入层转发；方向只认 in/out，避免误触发其他缩放。
       if (d === 'in') zoomIn();
@@ -1396,20 +1542,25 @@
       if (r && r.ok && r.relocated) {
         // 原位置整体不可写（360 数据保护目录 / 只读盘），已改存到编辑器下的 exports 目录，
         // 把落点直接告诉用户，避免他以为保存成功却找不到文件。
+        clearRecovery(sourcePath);
         state.path = r.path;
+        activeRecovery(state.path);
         refreshPages();
         persistGuides();
         if (layersPanel) layersPanel.transfer(r.path);
         state.revision = r.revision || '';
         state.savedPatches = JSON.stringify(snapshot);
         refreshCounts();
+        if (isDirty()) writeRecovery();
         setResult('原文件不可写，已改存为：' + r.path + '（' + r.count + ' 处修改）', false);
         return true;
       }
       if (r && r.ok) {
+        clearRecovery(sourcePath);
         state.revision = r.revision || '';
         state.savedPatches = JSON.stringify(snapshot);
         refreshCounts();
+        if (isDirty()) writeRecovery();
         // 备份可能没写成（原文件可写但 .bak 被安全软件拦下），此时不要显示空的备份名。
         var bakName = (typeof r.backup === 'string' && r.backup) ? r.backup.split(/[\\/]/).pop() : '';
         setResult(bakName
@@ -1448,13 +1599,16 @@
       if (state.path !== sourcePath || state.revision !== sourceRevision) return false;
       if (!sa) { setStatus('已取消另存为'); return false; }
       if (sa.ok) {
+        clearRecovery(sourcePath);
         state.path = sa.path;
+        activeRecovery(state.path);
         refreshPages();
         persistGuides();
         if (layersPanel) layersPanel.transfer(sa.path);
         state.revision = sa.revision || '';
         state.savedPatches = JSON.stringify(snapshot);
         refreshCounts();
+        if (isDirty()) writeRecovery();
         setResult('已另存为：' + sa.path + '（' + sa.count + ' 处修改）', false);
         return true;
       } else {
@@ -1496,12 +1650,14 @@
       if (!result.ok) { setResult('还原失败：' + (result.error || '未知错误'), true); return; }
       if (sourcePath !== state.path || sourceRevision !== state.revision) { setResult('原文件已还原，请重新打开以查看', false); return; }
       var changed = snapshot !== JSON.stringify(state.patches);
+      clearRecovery(sourcePath);
       state.clean = result.clean; state.revision = result.revision;
       if (!changed) state.patches = [];
       state.savedPatches = '[]'; state.undo = []; state.redo = [];
       undoHistoryIds = []; redoHistoryIds = []; lastLiveGroup = null;
       loadPreview(view ? { state: view.state } : (lastGuestView ? { state: lastGuestView } : null));
       refreshCounts();
+      if (isDirty()) writeRecovery();
       setResult(changed ? '原文件已还原，操作期间的新修改仍保留在编辑器中' : '已还原原文件，备份保存在 .bak', false);
     } catch (e) { setResult('还原失败：' + ((e && e.message) || e), true); }
     finally { historyBusy = false; }
@@ -1510,8 +1666,10 @@
 
   // 主进程关闭窗口询问“保存”时调用；Promise resolve(true) 才真正关闭。
   window.__peSaveForClose = async function () {
-    if (!state.path) return await doSaveAs();
-    return await doSave();
+    var saved = !state.path ? await doSaveAs() : await doSave();
+    // 保存期间产生的新修改仍需保留，不能直接关闭窗口。
+    if (saved && isDirty()) { setStatus('保存期间产生了新的修改，请再次保存'); return false; }
+    return saved;
   };
 
   // ---------- 浏览器预览 ----------
@@ -1871,6 +2029,8 @@
     }
   };
   function runAction(name) {
+    // 原生菜单快捷键不得穿透组件保存窗口。
+    if (!$('custom-component-mask').hidden) { if (name === 'cancel-place') closeCustomComponentDialog(); return; }
     // 速查是模态窗口，原生菜单快捷键也不能穿透到画布执行编辑操作。
     if (feedback && feedback.isHelpOpen()) {
       if (name === 'help') feedback.closeHelp();

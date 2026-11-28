@@ -369,9 +369,17 @@
       case 'insert': {
         var parent = p.parentSelector ? q(p.parentSelector) : document.body;
         if (!parent) break;
-        var wrap = document.createElement('div');
-        wrap.innerHTML = p.html || '';
-        var nodes = Array.prototype.slice.call(wrap.childNodes);
+        var nodes;
+        if (p.contextual) {
+          // 按目标容器在隔离文档中解析，使组件脚本保持惰性。
+          var inertDocument = document.implementation.createHTMLDocument('');
+          var context = inertDocument.createElementNS(parent.namespaceURI, parent.localName);
+          context.innerHTML = p.html || '';
+          nodes = Array.prototype.slice.call(context.childNodes);
+        } else {
+          var wrap = document.createElement('div'); wrap.innerHTML = p.html || '';
+          nodes = Array.prototype.slice.call(wrap.childNodes);
+        }
         var existing = qa('[data-pe-insert="' + p.id + '"]');
         // 单根组件仍在正确父节点时保留实例，避免页面自身重绘触发补丁重放后丢失输入和组件状态。
         if (nodes.length === 1 && nodes[0].nodeType === 1 && existing.length === 1 && existing[0].parentNode === parent) {

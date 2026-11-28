@@ -20,6 +20,11 @@ function previewPathKey(value) {
   const resolved = path.resolve(value);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
+// 恢复服务使用与预览一致的已打开文件授权。
+const recoveryService = require('./recovery-service')(ipcMain, {
+  app: app, opened: openedPreviewSources, pathKey: previewPathKey, log: logLine,
+  dialog: dialog, getWindow: function () { return mainWindow; }
+});
 // 退出提醒：渲染层每次补丁/保存后同步脏状态；主进程关闭窗口时据此询问。
 let rendererDirty = false;
 let closingConfirmed = false;
@@ -28,7 +33,8 @@ if (ipcMain.on) {
 }
 
 function confirmClose(event) {
-  if (closingConfirmed || !rendererDirty) return;
+  if (closingConfirmed) return;
+  if (!rendererDirty) { recoveryService.closeActive(); return; }
   if (event && typeof event.preventDefault === 'function') event.preventDefault();
   var choice = 1;
   if (dialog.showMessageBoxSync) {
@@ -44,6 +50,7 @@ function confirmClose(event) {
   }
   if (choice === 2) return;
   if (choice === 1) {
+    recoveryService.closeActive();
     closingConfirmed = true;
     if (mainWindow && mainWindow.close) mainWindow.close();
     return;
@@ -51,6 +58,7 @@ function confirmClose(event) {
   // 保存后退出：executeJavaScript 返回 Promise，等渲染层写完再真正关闭。
   var contents = mainWindow && mainWindow.webContents;
   if (!contents || !contents.executeJavaScript) {
+    recoveryService.closeActive();
     closingConfirmed = true;
     if (mainWindow && mainWindow.close) mainWindow.close();
     return;
@@ -60,6 +68,7 @@ function confirmClose(event) {
       'window.__peSaveForClose && window.__peSaveForClose()'
     )).then(function (ok) {
       if (ok !== false) {
+        recoveryService.closeActive();
         closingConfirmed = true;
         if (mainWindow && mainWindow.close) mainWindow.close();
       }
@@ -84,6 +93,7 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
   closingConfirmed = false;
   rendererDirty = false;
+  recoveryService.resetForWindow();
   if (mainWindow.on) mainWindow.on('close', confirmClose);
   // 每次创建窗口都读一遍磁盘配置，保证外部改动/恢复默认后菜单与设置窗口一致。
   currentShortcuts = loadShortcuts();
@@ -508,6 +518,7 @@ ipcMain.handle('open-recent-file', async (event, filePath) => {
 
 // 多页面操作只接受当前已打开原型所在目录。
 require('./page-service')(ipcMain, { opened: openedPreviewSources, pathKey: previewPathKey, readDocument: readDocument, pushRecent: pushRecentFile });
+require('./custom-components.js')(ipcMain, app, __dirname);
 
 // 把「干净原文 + 当前补丁」拼成最终文件内容（紧凑注入，反复保存不累积空行）。
 function compose(clean, patches) {

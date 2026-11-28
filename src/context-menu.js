@@ -12,7 +12,7 @@
     var items = [
       ['copy', '复制'], ['paste', '粘贴'], ['duplicate', '复制并粘贴'],
       ['up', '上移一层'], ['down', '下移一层'], ['front', '置于顶层'], ['back', '置于底层'],
-      ['copy-style', '复制样式'], ['paste-style', '粘贴样式'], ['delete', '删除']
+      ['copy-style', '复制样式'], ['paste-style', '粘贴样式'], ['save-component', '存为组件'], ['delete', '删除']
     ];
     items.forEach(function (item) {
       var button = doc.createElement('button');

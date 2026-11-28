@@ -1594,6 +1594,20 @@
     ipcRenderer.sendToHost('pe-clipboard', copiedElements, guestSession);
     ipcRenderer.sendToHost('pe-status', '已复制 ' + copiedElements.length + ' 个元件', guestSession);
   }
+  // 复制和自定义组件放置时同步更新节点内部的 ID 引用。
+  function rewriteIdReferences(nodes, ids) {
+    nodes.forEach(function (node) {
+      [node].concat(Array.prototype.slice.call(node.querySelectorAll('*'))).forEach(function (child) {
+        ['for', 'form', 'list', 'headers', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage'].forEach(function (name) {
+          if (child.hasAttribute(name)) child.setAttribute(name, child.getAttribute(name).split(/\s+/).map(function (value) { return ids[value] || value; }).join(' '));
+        });
+        ['href', 'xlink:href'].forEach(function (name) {
+          var value = child.getAttribute(name);
+          if (value && value[0] === '#' && ids[value.slice(1)]) child.setAttribute(name, '#' + ids[value.slice(1)]);
+        });
+      });
+    });
+  }
   function pasteSelection() {
     if (!copiedElements.length) return;
     beginHistory();
@@ -1620,17 +1634,7 @@
       });
       entry.node.setAttribute('data-pe-insert', entry.id);
     });
-    entries.forEach(function (entry) {
-      [entry.node].concat(Array.prototype.slice.call(entry.node.querySelectorAll('*'))).forEach(function (node) {
-        ['for', 'form', 'list', 'headers', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage'].forEach(function (name) {
-          if (node.hasAttribute(name)) node.setAttribute(name, node.getAttribute(name).split(/\s+/).map(function (value) { return ids[value] || value; }).join(' '));
-        });
-        ['href', 'xlink:href'].forEach(function (name) {
-          var value = node.getAttribute(name);
-          if (value && value[0] === '#' && ids[value.slice(1)]) node.setAttribute(name, '#' + ids[value.slice(1)]);
-        });
-      });
-    });
+    rewriteIdReferences(entries.map(function (entry) { return entry.node; }), ids);
     // 先检查所有副本的父变换，失败时撤回临时插入，避免只粘贴一部分。
     entries.forEach(function (entry) { entry.parent.appendChild(entry.node); entry.matrix = viewportToParentMatrix(entry.node); });
     if (entries.some(function (entry) { return !entry.matrix.valid; })) {
@@ -1745,7 +1749,19 @@
   }
   var placementMode = 'flow', insertionIndicator = null;
   // 原型自身的空元素、表单项和编辑器覆盖层不作为放置容器。
-  function placementContainer(point, fallback) {
+  // 表格和表单子节点必须放进与其标签兼容的祖先容器。
+  function customContainerTags(component) {
+    if (!component || !component.custom) return null;
+    var tag = String(component.html || '').match(/^\s*<([a-z][a-z0-9-]*)[\s/>]/i);
+    // SVG 子节点必须在 SVG 命名空间内解析，完整 SVG 根可放入 HTML。
+    var name = tag ? tag[1].toLowerCase() : '';
+    var svgTags = ['circle', 'ellipse', 'path', 'rect', 'g', 'line', 'polyline', 'polygon', 'defs', 'clippath', 'mask', 'filter', 'lineargradient', 'radialgradient', 'stop', 'pattern', 'symbol', 'use', 'text', 'textpath', 'tspan', 'foreignobject', 'marker'];
+    if (name !== 'svg' && (component.namespace === 'http://www.w3.org/2000/svg' || (!component.namespace && svgTags.indexOf(name) >= 0))) return ['SVG'];
+    if (name !== 'math' && component.namespace === 'http://www.w3.org/1998/Math/MathML') return ['MATH'];
+    var containers = { tr: ['TBODY', 'THEAD', 'TFOOT'], td: ['TR'], th: ['TR'], tbody: ['TABLE'], thead: ['TABLE'], tfoot: ['TABLE'], caption: ['TABLE'], colgroup: ['TABLE'], col: ['COLGROUP'], option: ['SELECT', 'OPTGROUP'], optgroup: ['SELECT'] };
+    return tag ? containers[tag[1].toLowerCase()] || null : null;
+  }
+  function placementContainer(point, fallback, requiredTags) {
     // 覆盖层的手柄可能自行设置 pointer-events:auto，命中检测时连同子节点暂时屏蔽。
     var layers = document.querySelectorAll('#pe-overlay, #pe-overlay *, #pe-editbox, #pe-editbox *, #pe-guides, #pe-guides *, #pe-snap-guides, #pe-snap-guides *, #pe-selection-box, #pe-insert-indicator, #pe-hover-label, #pe-hover-distance');
     var prior = Array.prototype.map.call(layers, function (layer) {
@@ -1761,8 +1777,9 @@
     }); }
     var target = hit || fallback;
     if (target && target.nodeType !== 1) target = target.parentElement;
-    while (target && target !== document.body && (target.ownerSVGElement ||
-      /^(INPUT|IMG|BR|HR|SELECT|TEXTAREA|OPTION|BUTTON|IFRAME|VIDEO|AUDIO|CANVAS|OBJECT|EMBED|SCRIPT|STYLE|LINK|META|TABLE|THEAD|TBODY|TFOOT|TR|COL|COLGROUP)$/.test(target.tagName) ||
+    while (target && target !== document.body && ((target.ownerSVGElement && (!requiredTags || requiredTags.indexOf('SVG') < 0)) ||
+      (requiredTags ? requiredTags.indexOf(String(target.tagName).toUpperCase()) < 0 :
+        /^(INPUT|IMG|BR|HR|SELECT|TEXTAREA|OPTION|BUTTON|IFRAME|VIDEO|AUDIO|CANVAS|OBJECT|EMBED|SCRIPT|STYLE|LINK|META|TABLE|THEAD|TBODY|TFOOT|TR|COL|COLGROUP)$/.test(target.tagName)) ||
       (target.id && /^pe-/.test(target.id)))) target = target.parentElement;
     return target && document.body.contains(target) ? target : document.body;
   }
@@ -1817,7 +1834,10 @@
   function hideInsertionIndicator() { if (insertionIndicator) insertionIndicator.style.display = 'none'; }
   function showInsertionIndicator(point, fallback) {
     if (placementMode !== 'flow') { hideInsertionIndicator(); return; }
-    var parent = placementContainer(point, fallback), slot = placementSlot(parent, point), rect = slot.rect;
+    var requiredTags = customContainerTags(placing || componentDrag);
+    var parent = placementContainer(point, fallback, requiredTags);
+    if (requiredTags && requiredTags.indexOf(String(parent.tagName).toUpperCase()) < 0) { hideInsertionIndicator(); return; }
+    var slot = placementSlot(parent, point), rect = slot.rect;
     if (!insertionIndicator) {
       insertionIndicator = document.createElement('div'); insertionIndicator.id = 'pe-insert-indicator';
       insertionIndicator.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;background:#087e72;box-shadow:0 0 0 1px white;';
@@ -1830,15 +1850,38 @@
     insertionIndicator.style.height = (slot.horizontal ? Math.max(12, rect.height) : 3) + 'px';
   }
   function insertComponent(component, point, fallback) {
-    var parent = placementContainer(point, fallback), original = parent;
+    var requiredTags = customContainerTags(component);
+    var parent = placementContainer(point, fallback, requiredTags), original = parent;
+    if (requiredTags && requiredTags.indexOf(String(parent.tagName).toUpperCase()) < 0) { ipcRenderer.sendToHost('pe-status', '组件需要放入兼容的表格、表单或图形容器', guestSession); return false; }
+    if (requiredTags && placementMode === 'free') { ipcRenderer.sendToHost('pe-status', '此类组件需要跟随布局放置', guestSession); return false; }
     if (isLayerLocked(parent) || isLayerHidden(parent)) { ipcRenderer.sendToHost('pe-status', '目标容器已锁定或隐藏，无法放置组件', guestSession); return false; }
     if (placementMode === 'free') {
       while (parent !== document.body && (!window.getComputedStyle(parent).position || window.getComputedStyle(parent).position === 'static')) parent = parent.parentElement;
       if (parent !== original) ipcRenderer.sendToHost('pe-status', '目标容器未定位，已放入最近的定位祖先或画布', guestSession);
       if (isLayerLocked(parent) || isLayerHidden(parent)) { ipcRenderer.sendToHost('pe-status', '定位祖先已锁定或隐藏，无法放置组件', guestSession); return false; }
     }
-    var wrap = document.createElement('div'); wrap.innerHTML = component.html;
-    var nodes = Array.prototype.slice.call(wrap.children);
+    var nodes;
+    if (component.custom) {
+      // 在无浏览上下文的文档中以容器 innerHTML 解析，保留上下文并阻止 script 运行。
+      var inertDocument = document.implementation.createHTMLDocument('');
+      var context = inertDocument.createElementNS(parent.namespaceURI, parent.localName);
+      context.innerHTML = component.html;
+      nodes = Array.prototype.filter.call(context.childNodes, function (node) { return node.nodeType === 1; });
+      // 冲突 ID 单独重映射，避免选择器和内部无障碍引用指向原型中的其他节点。
+      var ids = Object.create(null), used = Object.create(null), suffix = uid().slice(1);
+      nodes.forEach(function (node) {
+        [node].concat(Array.prototype.slice.call(node.querySelectorAll('[id]'))).forEach(function (item) {
+          if (!item.id) return;
+          var old = item.id;
+          if (document.getElementById(old) || used[old]) { item.id = old + '-copy-' + suffix; while (document.getElementById(item.id) || used[item.id]) item.id += '-1'; ids[old] = item.id; }
+          used[item.id] = true;
+        });
+      });
+      rewriteIdReferences(nodes, ids);
+    } else {
+      var wrap = document.createElement('div'); wrap.innerHTML = component.html;
+      nodes = Array.prototype.slice.call(wrap.children);
+    }
     if (!nodes.length) { ipcRenderer.sendToHost('pe-status', '组件内容无效，无法放置', guestSession); return false; }
     var slot = placementMode === 'flow' ? placementSlot(parent, point) : null;
     var reference = slot ? slot.reference : null;
@@ -1863,7 +1906,9 @@
         }
         node.style.left = delta.x + 'px'; node.style.top = delta.y + 'px';
       }
-      patches.push({ id: id, type: 'insert', parentSelector: makeSelector(parent), index: index, html: node.outerHTML, hint: component.name });
+      var insertPatch = { id: id, type: 'insert', parentSelector: makeSelector(parent), index: index, html: node.outerHTML, hint: component.name };
+      if (component.custom) insertPatch.contextual = true;
+      patches.push(insertPatch);
       last = node;
     }
     emit(patches.length === 1 ? patches[0] : { id: uid(), type: 'batch', patches: patches, hint: component.name });
@@ -2281,12 +2326,85 @@
     if (items.length > 1) selectLayerItems(items);
     else select(items[0] || null);
   }
+  // 仅从原型的样式变量和常见主按钮推断颜色，不修改页面节点。
+  function readPrototypeTheme() {
+    var names = ['--primary', '--color-primary', '--primary-color', '--primaryColor', '--brand-primary', '--brand-color', '--theme-color', '--el-color-primary', '--ant-primary-color', '--bs-primary'];
+    var probe = document.createElement('span');
+    function valid(value) {
+      value = String(value || '').trim();
+      if (!value || /^var\(/i.test(value) || /^(transparent|currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(value)) return '';
+      probe.style.color = ''; probe.style.color = value;
+      if (!probe.style.color || /^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/i.test(probe.style.color)) return '';
+      return value;
+    }
+    var containers = [document.body, document.documentElement];
+    for (var i = 0; i < containers.length; i++) {
+      if (!containers[i]) continue;
+      var style = window.getComputedStyle(containers[i]);
+      for (var j = 0; j < names.length; j++) {
+        var color = valid(style.getPropertyValue(names[j]));
+        if (color) return color;
+      }
+    }
+    // 先扫描明确标记的主按钮，再回退到提交按钮和其他普通按钮。
+    var selectors = [
+      'button[class*="primary" i], [class*="primary" i] > button, input[class*="primary" i]',
+      'input[type="submit"], button[type="submit"]',
+      'button'
+    ];
+    for (var k = 0; k < selectors.length; k++) {
+      var buttons = document.querySelectorAll(selectors[k]);
+      for (var m = 0; m < buttons.length; m++) {
+        if (buttons[m].closest('#pe-overlay, #pe-guides, #pe-editbox')) continue;
+        var background = valid(window.getComputedStyle(buttons[m]).backgroundColor);
+        if (!background) continue;
+        // 普通按钮排除浏览器默认灰色；显式主按钮可使用灰阶主题。
+        var rgb = background.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+        if (k > 0 && rgb && Math.max(+rgb[1], +rgb[2], +rgb[3]) - Math.min(+rgb[1], +rgb[2], +rgb[3]) < 8) continue;
+        return background;
+      }
+    }
+    return null;
+  }
+
+  // 保存组件时只清理克隆节点，避免改变画布中的原型。
+  function captureComponent(selector) {
+    try {
+      var matches = document.querySelectorAll(selector || '');
+      if (matches.length !== 1 || !document.body.contains(matches[0])) return null;
+      var clone = matches[0].cloneNode(true);
+      var overlays = '#pe-overlay, #pe-editbox, #pe-guides, #pe-snap-guides, #pe-selection-box, #pe-hover-label, #pe-hover-distance, #pe-layout-distance, #pe-layout-grid, #pe-layout-ruler, #pe-manual-guides, #pe-insert-indicator, #pe-size-label, #pe-inject-ui';
+      function clean(root) {
+        Array.prototype.slice.call(root.querySelectorAll(overlays)).forEach(function (node) { node.remove(); });
+        var nodes = (root.nodeType === 1 ? [root] : []).concat(Array.prototype.slice.call(root.querySelectorAll('*')));
+        nodes.forEach(function (node) {
+          Array.prototype.slice.call(node.attributes).forEach(function (attribute) {
+            if (/^(?:data-)?pe-/i.test(attribute.name) || (attribute.name === 'id' && /^pe-/i.test(attribute.value))) node.removeAttribute(attribute.name);
+          });
+          Array.prototype.slice.call(node.classList || []).forEach(function (name) { if (/^pe-/i.test(name)) node.classList.remove(name); });
+          if (node.hasAttribute('class') && !node.getAttribute('class').trim()) node.removeAttribute('class');
+          if (node.tagName && node.tagName.toLowerCase() === 'template' && node.content) clean(node.content);
+        });
+      }
+      clean(clone);
+      return { html: clone.outerHTML, namespace: matches[0].namespaceURI || '' };
+    } catch (e) { return null; }
+  }
+
   // ---------- 接收宿主命令 ----------
   ipcRenderer.on('pe-command', function (evt, cmd) {
     // 宿主切换模式/选中态时，未完成的长按应作废旧操作，避免突然冒出副本。
     cancelCopyPress();
     if (cmd && ['applyInteraction', 'applyComponentAttr', 'applyComponentOptions', 'applyText', 'applyPosition', 'applyStyle'].indexOf(cmd.cmd) >= 0) beginHistory();
     switch (cmd && cmd.cmd) {
+      case 'component-capture': {
+        var componentHtml = captureComponent(cmd.selector);
+        ipcRenderer.sendToHost('pe-component-captured', { request: cmd.request, ok: !!componentHtml, html: componentHtml ? componentHtml.html : '', namespace: componentHtml ? componentHtml.namespace : '' }, guestSession);
+        break;
+      }
+      case 'get-prototype-theme':
+        ipcRenderer.sendToHost('pe-theme-color', readPrototypeTheme(), guestSession);
+        break;
       case 'history-capture':
         ipcRenderer.sendToHost('pe-history-state', { request: cmd.request, state: captureViewState() }, guestSession);
         break;
@@ -2383,10 +2501,10 @@
       case 'placement-mode': placementMode = (cmd.placementMode || cmd.mode) === 'free' ? 'free' : 'flow'; hideInsertionIndicator(); break;
       case 'place':
         placementMode = cmd.placementMode === 'free' ? 'free' : 'flow';
-        setPlacing({ html: cmd.html, name: cmd.name }); break;
+        setPlacing({ html: cmd.html, name: cmd.name, custom: !!cmd.custom, namespace: cmd.namespace || '' }); break;
       case 'prepare-component-drag':
         placementMode = cmd.placementMode === 'free' ? 'free' : 'flow';
-        componentDrag = { token: cmd.token, html: cmd.html, name: cmd.name };
+        componentDrag = { token: cmd.token, html: cmd.html, name: cmd.name, custom: !!cmd.custom, namespace: cmd.namespace || '' };
         break;
       case 'clear-component-drag':
         if (componentDrag && componentDrag.token === cmd.token) { componentDrag = null; hideInsertionIndicator(); }
