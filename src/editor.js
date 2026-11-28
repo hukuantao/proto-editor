@@ -11,6 +11,8 @@
     if (statusEl) statusEl.textContent = '预加载脚本未生效，编辑器不可用';
     return;
   }
+  var feedback = window.PEFeedback ? window.PEFeedback.create({ document: document }) : null;
+  var panels = window.PEPanelControls ? window.PEPanelControls.init({ document: document }) : null;
 
   var state = {
     path: null,
@@ -50,7 +52,7 @@
     { action: 'toggle-library', label: '显示 / 隐藏组件库', description: '收起或展开左侧组件库', default: 'CmdOrCtrl+B' },
     { action: 'delete', label: '删除所选元素', description: '删除当前选中的原型元素', default: 'Delete' },
     { action: 'cancel-place', label: '取消放置', description: '退出组件放置状态', default: 'Esc' },
-    { action: 'help', label: '快捷键说明', description: '在状态栏显示当前快捷键', default: 'F1' },
+    { action: 'help', label: '快捷键说明', description: '打开快捷键速查', default: 'F1' },
     { action: 'shortcut-settings', label: '快捷键设置…', description: '打开快捷键设置窗口', default: '' },
     { action: 'default-browser', label: '改用系统默认浏览器', description: '清除已指定的预览浏览器', default: '' }
   ];
@@ -337,6 +339,7 @@
     };
     $('guide-visible').checked = guideState.visible;
     $('snap-enabled').checked = guideState.snap;
+    if (panels) panels.syncGuide();
   }
   function syncGuides() {
     send({ cmd: 'guides-set', lines: guideState.lines });
@@ -385,6 +388,10 @@
     el.textContent = s;
     // 状态栏宽度有限会被省略号截断，完整信息挂到 title 上，悬停可见。
     el.title = s;
+  }
+  function setResult(message, error) {
+    setStatus(message);
+    if (feedback) feedback.toast(message, { error: !!error });
   }
   function isDirty() {
     return JSON.stringify(state.patches) !== state.savedPatches;
@@ -675,7 +682,7 @@
       setStatus('已打开：' + base + note);
       return true;
     } catch (e) {
-      setStatus('打开失败：' + ((e && e.message) || e));
+      setResult('打开失败：' + ((e && e.message) || e), true);
       return false;
     }
   }
@@ -862,7 +869,8 @@
     } else if (ch === 'pe-temporary-pan') {
       temporaryPanMessage(d);
     } else if (ch === 'pe-status') {
-      setStatus(String(d || ''));
+      if (/修改目标失效或不唯一/.test(String(d || ''))) setResult(String(d), true);
+      else setStatus(String(d || ''));
     }
   });
 
@@ -872,6 +880,7 @@
   var interactionControls = window.PEInteractionControls ? window.PEInteractionControls.create({ document: document, send: send, sendLive: sendLive, endLiveGroup: function (el) { liveGroups.delete(el); }, status: setStatus }) : null;
   var appearanceControls = window.PEAppearance ? window.PEAppearance.create({ document: document, mount: $('appearance-mount'), sendLive: sendLive, endLiveGroup: function (el) { liveGroups.delete(el); }, status: setStatus }) : null;
   var colorControls = window.PEColors ? window.PEColors.create({ document: document, send: send, sendLive: sendLive, endLiveGroup: function (el) { liveGroups.delete(el); }, status: setStatus }) : null;
+  if (window.PENumericControls) window.PENumericControls.install({ document: document, root: document.querySelector('.inspector') });
   function syncFontPreset() {
     // 不在预设中的现有字体栈保持原值，可继续手工编辑。
     var value = $('prop-font-family').value.trim();
@@ -902,6 +911,7 @@
       setStatus('请重新修改未保存的属性');
     }
     state.selected = info;
+    ['prop-left', 'prop-top', 'prop-width', 'prop-height', 'prop-font-size', 'prop-font-family', 'prop-font-color'].forEach(function (id) { fieldError($(id), ''); });
     $('batch-style-hint').hidden = !info || !(info.selectionCount > 1);
     $('no-selection').hidden = !!info;
     $('selection-props').hidden = !info;
@@ -989,14 +999,28 @@
   }
   $('prop-text').addEventListener('input', function () { applyText(this); });
   $('prop-text').addEventListener('blur', function () { liveGroups.delete(this); });
-  $('btn-apply-text').addEventListener('click', function () { applyText(this); });
+  // 错误提示紧邻输入框，修正后立即清除。
+  function fieldError(input, message) {
+    var id = input.id + '-error', element = $(id);
+    if (!element && message) {
+      element = document.createElement('small'); element.id = id; element.className = 'field-error';
+      element.setAttribute('role', 'status'); input.parentNode.appendChild(element);
+      input.setAttribute('aria-describedby', id);
+    }
+    if (element) { element.textContent = message || ''; element.hidden = !message; }
+    if (message) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
+  }
   function applyPosition(key, source, allowEmpty) {
     if (!state.selected) return;
     var value = $('prop-' + key).value;
+    var input = $('prop-' + key);
+    if (input.validity && input.validity.badInput) { fieldError(input, '请输入有效数值'); return; }
+    var n = Number(value);
+    var invalid = !!(input.validity && input.validity.badInput) || (value !== '' && (!Number.isFinite(n) || ((key === 'width' || key === 'height') && n < 0)));
+    fieldError(input, invalid ? '请输入有效数值，宽度和高度不能为负数' : '');
+    if (invalid) return;
     if (value === positionBaseline[key] || (value === '' && !allowEmpty)) return;
     if ((key === 'left' || key === 'top') && value === '') return;
-    var n = Number(value);
-    if (value !== '' && (!Number.isFinite(n) || ((key === 'width' || key === 'height') && n < 0))) return;
     if (key === 'left' || key === 'top') {
       sendLive({ cmd: 'applyPosition', axis: key === 'left' ? 'x' : 'y', value: n }, source);
     } else {
@@ -1016,25 +1040,24 @@
       }
     });
   });
-  $('btn-apply-style').addEventListener('click', function () {
-    // 位置与尺寸各自归组，避免非 important 的位移和尺寸样式合并。
-    ['left', 'top', 'width', 'height'].forEach(function (key) { applyPosition(key, $('prop-' + key), true); });
-  });
   function applyFont(source, automatic) {
     if (!state.selected || !fontBaseline) return;
     var form = readFontForm(), css = {};
-    if (form.size !== fontBaseline.size && form.size !== '' && (Number(form.size) < 1 || Number(form.size) > 500)) {
-      if (!automatic) setStatus('字号请输入 1 到 500 之间的数值'); return;
-    }
+    var fontSizeInput = $('prop-font-size');
+    var invalidSize = !!(fontSizeInput.validity && fontSizeInput.validity.badInput) || (form.size !== '' && (!Number.isFinite(Number(form.size)) || Number(form.size) < 1 || Number(form.size) > 500));
+    fieldError($('prop-font-size'), invalidSize ? '字号请输入 1 到 500 之间的数值' : '');
+    if (invalidSize) return;
     var colorProbe = document.createElement('span').style;
     if (form.family !== fontBaseline.family && form.family) {
       colorProbe.fontFamily = form.family;
-      if (!colorProbe.fontFamily) { if (!automatic) setStatus('请输入有效的字体名称'); return; }
+      if (!colorProbe.fontFamily) { fieldError($('prop-font-family'), '请输入有效的字体名称'); return; }
     }
+    fieldError($('prop-font-family'), '');
     if (form.color !== fontBaseline.color && form.color) {
       colorProbe.color = form.color;
-      if (!colorProbe.color) { if (!automatic) setStatus('请输入有效的文字颜色'); return; }
+      if (!colorProbe.color) { fieldError($('prop-font-color'), '请输入有效的文字颜色'); return; }
     }
+    fieldError($('prop-font-color'), '');
     if (form.family !== fontBaseline.family) css['font-family'] = form.family;
     if (form.size !== fontBaseline.size) css['font-size'] = form.size ? form.size + 'px' : '';
     if (form.weight !== fontBaseline.weight) css['font-weight'] = form.weight;
@@ -1054,7 +1077,10 @@
   }
   ['prop-font-family', 'prop-font-size', 'prop-font-color'].forEach(function (id) {
     var input = $(id);
-    input.addEventListener('input', function () { if (id !== 'prop-font-size' || input.value !== '') applyFont(input, true); });
+    input.addEventListener('input', function () {
+      if (id === 'prop-font-size' && input.value === '' && !(input.validity && input.validity.badInput)) { fieldError(input, ''); return; }
+      applyFont(input, true);
+    });
     input.addEventListener('change', function () { applyFont(input, true); liveGroups.delete(input); });
     input.addEventListener('blur', function () { liveGroups.delete(input); });
   });
@@ -1062,7 +1088,6 @@
     var input = $(id);
     input.addEventListener('change', function () { applyFont(input, true); liveGroups.delete(input); });
   });
-  $('btn-apply-font').addEventListener('click', function () { applyFont(this, false); });
   $('btn-move-up').addEventListener('click', function () { send({ cmd: 'up' }); });
   $('btn-move-down').addEventListener('click', function () { send({ cmd: 'down' }); });
   $('btn-move-front').addEventListener('click', function () { performContextAction('front'); });
@@ -1236,7 +1261,10 @@
     var json = JSON.stringify(snapshot).replace(/</g, '\\u003c');
     var issues = await wv.executeJavaScript('(function(){if(typeof window.__PE_INSPECT_PATCHES__!=="function")return null;return window.__PE_INSPECT_PATCHES__(' + json + ');})()');
     if (!Array.isArray(issues)) throw new Error('无法检查修改目标，请等待预览加载完成后重试');
-    if (issues.length && !await api.confirmPatchIssues(issues)) { setStatus('已取消保存，请检查失效的元件'); return false; }
+    if (issues.length) {
+      setResult('部分补丁目标失效或不唯一，请检查后决定是否保存', true);
+      if (!await api.confirmPatchIssues(issues)) { setStatus('已取消保存，请检查失效的元件'); return false; }
+    }
     await flushPendingProperties();
     if (state.path !== sourcePath || state.revision !== sourceRevision || JSON.stringify(state.patches) !== JSON.stringify(snapshot)) {
       setStatus('检查期间原型发生变化，请重新保存'); return false;
@@ -1264,7 +1292,7 @@
         state.revision = r.revision || '';
         state.savedPatches = JSON.stringify(snapshot);
         refreshCounts();
-        setStatus('原文件不可写，已改存为：' + r.path + '（' + r.count + ' 处修改）');
+        setResult('原文件不可写，已改存为：' + r.path + '（' + r.count + ' 处修改）', false);
         return true;
       }
       if (r && r.ok) {
@@ -1273,13 +1301,13 @@
         refreshCounts();
         // 备份可能没写成（原文件可写但 .bak 被安全软件拦下），此时不要显示空的备份名。
         var bakName = (typeof r.backup === 'string' && r.backup) ? r.backup.split(/[\\/]/).pop() : '';
-        setStatus(bakName
+        setResult(bakName
           ? ('已保存 ' + r.count + ' 处修改 · 备份：' + bakName)
-          : ('已保存 ' + r.count + ' 处修改（未生成备份文件）'));
+          : ('已保存 ' + r.count + ' 处修改（未生成备份文件）'), false);
         return true;
       }
       if (r && r.externalModified) {
-        setStatus(r.error || '文件已被外部修改，未覆盖，请另存为副本');
+        setResult(r.error || '文件已被外部修改，未覆盖，请另存为副本', true);
         if (typeof api.notifySaveConflict === 'function') await api.notifySaveConflict(r.error);
         return false;
       }
@@ -1289,10 +1317,10 @@
         setStatus('原文件不可写，请另存为新文件…');
         return await doSaveAs();
       }
-      setStatus('保存失败：' + ((r && r.error) || '未知错误'));
+      setResult('保存失败：' + ((r && r.error) || '未知错误'), true);
       return false;
     } catch (e) {
-      setStatus('保存失败：' + ((e && e.message) || e));
+      setResult('保存失败：' + ((e && e.message) || e), true);
       return false;
     }
   }
@@ -1315,14 +1343,14 @@
         state.revision = sa.revision || '';
         state.savedPatches = JSON.stringify(snapshot);
         refreshCounts();
-        setStatus('已另存为：' + sa.path.split(/[\\/]/).pop() + '（' + sa.count + ' 处修改）');
+        setResult('已另存为：' + sa.path + '（' + sa.count + ' 处修改）', false);
         return true;
       } else {
-        setStatus('另存为失败：' + (sa.error || '未知错误'));
+        setResult('另存为失败：' + (sa.error || '未知错误'), true);
         return false;
       }
     } catch (e) {
-      setStatus('另存为失败：' + ((e && e.message) || e));
+      setResult('另存为失败：' + ((e && e.message) || e), true);
       return false;
     }
   }
@@ -1684,16 +1712,16 @@
     'cancel-place': function () { send({ cmd: 'escape' }); },
     'delete': function () { send({ cmd: 'delete' }); },
     help: function () {
-      var parts = [];
-      shortcutState.actions.forEach(function (d) {
-        var value = shortcutState.map[d.action];
-        if (value) parts.push(sFormat(value) + ' ' + d.label);
-      });
-      setStatus('快捷键：' + (parts.length ? parts.join(' · ') : '尚未设置，菜单「设置 → 快捷键设置…」可自定义') +
-        ' · 鼠标：Ctrl+滚轮上/下 放大/缩小，选中元件后 Ctrl+左键长按并拖动 复制并摆放');
+      if (feedback) feedback.openHelp(shortcutState.actions, shortcutState.map, sFormat);
+      else setStatus('快捷键速查暂不可用');
     }
   };
   function runAction(name) {
+    // 速查是模态窗口，原生菜单快捷键也不能穿透到画布执行编辑操作。
+    if (feedback && feedback.isHelpOpen()) {
+      if (name === 'help') feedback.closeHelp();
+      return;
+    }
     // 最近打开菜单项带文件路径，主进程发来的不是纯动作名而是 { action, path }。
     if (name && typeof name === 'object') {
       if (name.action === 'open-recent') doOpenRecent(name.path);

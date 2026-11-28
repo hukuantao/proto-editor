@@ -7,6 +7,19 @@
   function create(options) {
     var doc = options.document, current = null, currentOptions = [];
     function el(id) { return doc.getElementById(id); }
+    // 错误只绑定当前字段，修正或切换元件时自动清除。
+    function fieldError(input, message) {
+      var id = input.id + '-error', hint = doc.getElementById(id);
+      if (!hint && message) {
+        hint = doc.createElement('small'); hint.id = id; hint.className = 'field-error';
+        hint.setAttribute('role', 'status'); input.parentNode.appendChild(hint);
+      }
+      if (hint) { hint.textContent = message || ''; hint.hidden = !message; }
+      var described = (input.getAttribute('aria-describedby') || '').split(/\s+/).filter(function (item) { return item && item !== id; });
+      if (message) { described.push(id); input.setAttribute('aria-invalid', 'true'); }
+      else input.removeAttribute('aria-invalid');
+      if (described.length) input.setAttribute('aria-describedby', described.join(' ')); else input.removeAttribute('aria-describedby');
+    }
     function send(cmd, source) { if (current) options.sendLive(cmd, source); }
     function bind(id, event, fn) {
       var input = el(id);
@@ -37,14 +50,17 @@
     function style(property, value, input) { var css = {}; css[property] = value; send({ cmd: 'applyStyle', css: css }, input); }
     [['component-border-width', 'border-width'], ['component-border-radius', 'border-radius']].forEach(function (field) {
       bind(field[0], 'input', function (input) {
-        if (input.value === '') return;
+        if (input.value === '' && !(input.validity && input.validity.badInput)) { fieldError(input, ''); return; }
         var n = Number(input.value);
-        if (Number.isFinite(n) && n >= 0 && n <= Number(input.max)) style(field[1], n + 'px', input);
+        var valid = !(input.validity && input.validity.badInput) && Number.isFinite(n) && n >= 0 && n <= Number(input.max);
+        fieldError(input, valid ? '' : '请输入 0 到 ' + input.max + ' 之间的数值');
+        if (valid) style(field[1], n + 'px', input);
       });
     });
     bind('component-border-style', 'change', function (input) { style('border-style', input.value, input); });
     bind('component-border-color', 'input', function (input) { style('border-color', input.value, input); });
     return { show: function (info) {
+      ['component-border-width', 'component-border-radius'].forEach(function (id) { fieldError(el(id), ''); });
       current = info && info.component || null;
       var kind = current && current.kind;
       var composite = ['table', 'pagination', 'tree', 'tabs', 'dialog', 'menu', 'search', 'switch', 'image'].indexOf(kind) !== -1;

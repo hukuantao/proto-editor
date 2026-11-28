@@ -31,19 +31,24 @@
       <h3>组件库</h3>
       <button id="btn-collapse-library" type="button" class="collapse-btn" aria-label="收起组件库" aria-controls="library" aria-expanded="true" title="收起组件库（Ctrl+B）">‹</button>
     </div>
-    <p class="hint">拖动组件到画布，或点击组件后在原型中放置。</p>
-    <label class="placement-option"><input id="placement-free" type="checkbox"> 自由定位</label>
-    <details class="layers-panel" id="layers-panel">
-      <summary>图层与元件</summary>
+    <div class="sidebar-tabs" role="tablist" aria-label="左侧面板">
+      <button id="sidebar-tab-components" type="button" role="tab" aria-controls="sidebar-components" aria-selected="true">组件</button>
+      <button id="sidebar-tab-layers" type="button" role="tab" aria-controls="layers-panel" aria-selected="false">图层</button>
+    </div>
+    <div id="sidebar-components" role="tabpanel" aria-labelledby="sidebar-tab-components">
+      <p class="hint">拖动组件到画布，或点击组件后在原型中放置。</p>
+      <label class="placement-option"><input id="placement-free" type="checkbox"> 自由定位</label>
+      <input id="component-search" class="component-search" type="search" placeholder="搜索组件" aria-label="搜索组件">
+      <div class="lib-foot"><button id="btn-cancel-place" hidden>取消放置</button></div>
+      <div class="component-list" id="component-list"></div>
+    </div>
+    <div class="layers-panel" id="layers-panel" role="tabpanel" aria-labelledby="sidebar-tab-layers" hidden>
       <p>名称、锁定和隐藏仅用于编辑，不改变原型页面。</p>
       <input id="layers-search" type="search" placeholder="搜索图层" aria-label="搜索图层">
       <div class="layers-actions"><button type="button" id="layers-group-create">所选成组</button><button type="button" id="layers-refresh">刷新图层</button></div>
       <div id="layers-groups" class="layers-groups" aria-label="元件分组"></div>
       <div id="layers-list" class="layers-list" role="tree" aria-label="元件结构树"></div>
-    </details>
-    <input id="component-search" class="component-search" type="search" placeholder="搜索组件" aria-label="搜索组件">
-    <div class="lib-foot"><button id="btn-cancel-place" hidden>取消放置</button></div>
-    <div class="component-list" id="component-list"></div>
+    </div>
   </aside>
   <section class="canvas-workspace" aria-label="原型画布">
     <div class="canvas-toolbar">
@@ -62,6 +67,20 @@
         <button id="btn-zoom-reset" type="button" aria-label="重置画布缩放">100%</button>
         <button id="btn-zoom-in" type="button" aria-label="放大画布">＋</button>
       </div>
+      <div class="guide-toolbar" role="group" aria-label="辅助线与吸附">
+        <button id="guide-visibility-toggle" type="button" class="icon-btn" aria-label="切换辅助线" aria-pressed="true" title="隐藏辅助线">▤</button>
+        <details id="guide-menu" class="guide-menu">
+          <summary id="guide-menu-toggle" aria-label="辅助线与吸附设置" title="辅助线与吸附设置">⌄</summary>
+          <div class="guide-menu-content">
+            <label><input id="guide-visible" type="checkbox" checked> 显示辅助线</label>
+            <label><input id="snap-enabled" type="checkbox" checked> 对齐吸附</label>
+            <label><input id="layout-show-grid" type="checkbox"> 显示网格（不吸附）</label>
+            <label><input id="layout-show-ruler" type="checkbox"> 显示标尺</label>
+            <label><input id="layout-show-distance" type="checkbox" checked> 拖动距离提示</label>
+            <div class="guide-buttons"><button id="btn-guide-horizontal" type="button">＋横向线</button><button id="btn-guide-vertical" type="button">＋纵向线</button><button id="btn-guide-clear" type="button">清空</button></div>
+          </div>
+        </details>
+      </div>
     </div>
     <!-- webview 由 editor.js 动态创建。 -->
     <div class="canvas" id="canvas">
@@ -75,22 +94,18 @@
   </section>
   <aside class="inspector">
     <h3>属性面板</h3>
-    <details class="guide-panel">
-      <summary>辅助线与吸附</summary>
-      <p>添加后拖动辅助线调整位置，双击可删除。隐藏辅助线时不参与吸附。</p>
-      <div class="guide-buttons"><button id="btn-guide-horizontal" type="button">＋横向线</button><button id="btn-guide-vertical" type="button">＋纵向线</button><button id="btn-guide-clear" type="button">清空</button></div>
-      <label><input id="guide-visible" type="checkbox" checked> 显示辅助线</label>
-      <label><input id="snap-enabled" type="checkbox" checked> 对齐吸附</label>
-      <label><input id="layout-show-grid" type="checkbox"> 显示网格（不吸附）</label>
-      <label><input id="layout-show-ruler" type="checkbox"> 显示标尺</label>
-      <label><input id="layout-show-distance" type="checkbox" checked> 拖动距离提示</label>
-    </details>
+    <div class="inspector-tabs" role="tablist" aria-label="属性类别">
+      <button id="inspector-tab-design" type="button" role="tab" aria-controls="inspector-design" aria-selected="true">设计</button>
+      <button id="inspector-tab-interaction" type="button" role="tab" aria-controls="inspector-interaction" aria-selected="false">交互</button>
+    </div>
     <div id="no-selection" class="empty inspector-empty"><span class="empty-selection-icon" aria-hidden="true"></span><strong>未选中元件</strong><span>在画布或图层中选择元件，查看可编辑属性。</span></div>
     <div id="selection-props" hidden>
       <div class="sel-tag" id="sel-tag">—</div>
       <p id="batch-style-hint" class="component-hint" hidden>已选择多个元件；字体、颜色及外观样式会应用到全部选中元件。文字和专属属性只作用于当前元件。</p>
+      <div id="inspector-design" role="tabpanel" aria-labelledby="inspector-tab-design">
+      <details class="inspector-section" data-inspector-section="geometry" open>
+        <summary>位置与大小</summary>
       <div class="field geometry-field">
-        <label>位置与大小（px）</label>
         <div class="grid2">
           <label><span>X</span><input id="prop-left" type="number"></label>
           <label><span>Y</span><input id="prop-top" type="number"></label>
@@ -98,57 +113,28 @@
           <label><span>高度</span><input id="prop-height" type="number"></label>
         </div>
         <small id="position-size-hint" class="alignment-hint" hidden>普通行内元素无法使用位移，设置宽度和高度也可能不生效。</small>
-        <button id="btn-apply-style" class="block">应用位置 / 大小</button>
       </div>
-      <div class="field">
-        <label>元件对齐</label>
-        <div class="alignment-grid" role="group" aria-label="元件对齐">
-          <button type="button" data-pe-align="left" title="左对齐">左对齐</button><button type="button" data-pe-align="center" title="水平居中">水平居中</button><button type="button" data-pe-align="right" title="右对齐">右对齐</button>
-          <button type="button" data-pe-align="top" title="顶部对齐">顶对齐</button><button type="button" data-pe-align="middle" title="垂直居中">垂直居中</button><button type="button" data-pe-align="bottom" title="底部对齐">底对齐</button>
+      </details>
+      <details class="inspector-section" data-inspector-section="alignment" open>
+        <summary>对齐</summary>
+        <div class="alignment-icons" role="group" aria-label="对齐与分布" title="单选对齐画布；多选按选区对齐。等距至少选择三个元件，等宽高以最后选中元件为准。">
+          <button type="button" data-pe-align="left" title="左对齐" aria-label="左对齐">⇤</button><button type="button" data-pe-align="center" title="水平居中" aria-label="水平居中">↔</button><button type="button" data-pe-align="right" title="右对齐" aria-label="右对齐">⇥</button>
+          <button type="button" data-pe-align="top" title="顶部对齐" aria-label="顶部对齐">⇡</button><button type="button" data-pe-align="middle" title="垂直居中" aria-label="垂直居中">↕</button><button type="button" data-pe-align="bottom" title="底部对齐" aria-label="底部对齐">⇣</button>
+          <button type="button" data-pe-layout="distribute-horizontal" title="三个以上元件水平等距分布" aria-label="水平等距">⋯</button><button type="button" data-pe-layout="distribute-vertical" title="三个以上元件垂直等距分布" aria-label="垂直等距">⋮</button>
+          <button type="button" data-pe-layout="same-width" title="以最后选中的元件为基准统一宽度" aria-label="等宽">⬌</button><button type="button" data-pe-layout="same-height" title="以最后选中的元件为基准统一高度" aria-label="等高">⬍</button>
         </div>
-        <small class="alignment-hint">单选对齐画布；Shift + 单击多选后按选区对齐。</small>
-        <div class="alignment-grid" role="group" aria-label="尺寸与等距分布">
-          <button type="button" data-pe-layout="distribute-horizontal" title="三个以上元件水平等距分布">水平等距</button><button type="button" data-pe-layout="distribute-vertical" title="三个以上元件垂直等距分布">垂直等距</button>
-          <button type="button" data-pe-layout="same-width" title="以最后选中的元件为基准统一宽度">等宽</button><button type="button" data-pe-layout="same-height" title="以最后选中的元件为基准统一高度">等高</button>
-        </div>
-        <small class="alignment-hint">等距至少选择三个元件；等宽高以最后选中元件为准。</small>
-      </div>
+      </details>
+      <details class="inspector-section" data-inspector-section="text" open>
+        <summary>文字</summary>
       <div class="field" id="component-text-field">
-        <label>文字内容</label>
+        <label for="prop-text">文字内容</label>
         <textarea id="prop-text" rows="3"></textarea>
-        <button id="btn-apply-text" class="block">应用文字</button>
       </div>
+      </details>
       <p id="component-composite-hint" class="component-hint" hidden>请单击内部文字或控件进行编辑。</p>
-      <div class="field" id="interaction-field">
-        <label for="interaction-action">点击交互</label>
-        <select id="interaction-action"><option value="navigate">打开链接／跳转页面</option><option value="show">显示元件</option><option value="hide">隐藏元件</option><option value="text">修改元件文字</option></select>
-        <div id="interaction-target-fields" hidden><label class="component-label" for="interaction-target">目标元件</label><div class="row"><input id="interaction-target" type="text" placeholder="选择元件或输入选择器"><button id="interaction-pick-target" type="button">画布选择</button></div></div>
-        <div id="interaction-value-field"><label class="component-label" id="interaction-value-label" for="interaction-value">跳转地址</label><input id="interaction-value" type="text" placeholder="相对路径、#锚点或 https:// 链接"></div>
-        <div class="row"><button id="interaction-apply" type="button">保存交互</button><button id="interaction-clear" type="button">清除交互</button></div>
-        <small class="component-hint">切换至交互模式或保存后预览，可测试点击效果。</small>
-      </div>
-      <div class="field" id="component-shape-properties" hidden>
-        <label>图形样式</label>
-        <div class="grid2"><div><span>描边宽度（px）</span><input id="component-border-width" type="number" min="0" max="100" step="1"></div><div><span>圆角（px）</span><input id="component-border-radius" type="number" min="0" max="500" step="1"></div></div>
-        <label class="component-label" for="component-border-style">描边样式</label>
-        <select id="component-border-style"><option value="none">无</option><option value="solid">实线</option><option value="dashed">虚线</option><option value="dotted">点线</option></select>
-        <label class="component-label" for="component-border-color">描边颜色</label>
-        <input id="component-border-color" type="color" value="#000000">
-      </div>
-      <div class="field" id="component-select-properties" hidden>
-        <label for="component-options">下拉选项</label>
-        <textarea id="component-options" rows="4" placeholder="每行一个选项，格式：名称|值"></textarea>
-        <small class="component-hint" id="component-options-hint">每行一个选项；名称和值不同时用 | 分隔。</small>
-      </div>
-      <div class="field" id="component-input-properties" hidden>
-        <label for="component-placeholder">输入提示</label><input id="component-placeholder" type="text" placeholder="请输入提示文字">
-      </div>
-      <div class="field" id="component-control-properties" hidden>
-        <label><input id="component-disabled" type="checkbox"> 禁用控件</label>
-        <label id="component-checked-row" hidden><input id="component-checked" type="checkbox"> 默认选中</label>
-      </div>
+      <details class="inspector-section" data-inspector-section="font" open>
+        <summary>字体</summary>
       <div class="field">
-        <label>字体与文字样式</label>
         <div class="font-grid">
           <label class="font-wide">字体
             <select id="prop-font-preset" aria-label="选择字体">
@@ -160,23 +146,52 @@
             </select>
             <input id="prop-font-family" type="text" placeholder="输入自定义字体名称或字体栈" aria-label="自定义字体">
           </label>
-          <label>字号（px）<input id="prop-font-size" type="number" min="1" max="500" step="1"></label>
+          <label><span>字号（px）</span><input id="prop-font-size" type="number" min="1" max="500" step="1"></label>
           <label>字重<select id="prop-font-weight"><option value="">默认</option><option value="100">100</option><option value="200">200</option><option value="300">300</option><option value="400">400 常规</option><option value="500">500</option><option value="600">600</option><option value="700">700 粗体</option><option value="800">800</option><option value="900">900</option></select></label>
           <label>字形<select id="prop-font-style"><option value="normal">常规</option><option value="italic">斜体</option><option value="oblique">倾斜</option></select></label>
           <label>对齐<select id="prop-text-align"><option value="">默认</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option><option value="justify">两端对齐</option><option value="start">起始</option><option value="end">末尾</option></select></label>
           <div class="font-wide"><label for="prop-font-color">文字颜色</label><div class="color-row"><input id="prop-font-color" type="text" placeholder="#333333 或 rgb(...)"><input id="prop-font-color-picker" type="color" value="#000000" aria-label="选择文字颜色"><button type="button" id="btn-font-eyedropper" title="从屏幕吸取文字颜色">吸色</button></div></div>
           <label class="font-check"><input id="prop-font-underline" type="checkbox"> 下划线</label>
         </div>
-        <button id="btn-apply-font" class="block">应用字体样式</button>
       </div>
+      </details>
+      <details class="inspector-section" data-inspector-section="background" open>
+        <summary>背景</summary>
       <div class="field">
-        <label>组件背景底色</label>
-        <div class="color-row"><input id="prop-bg-color" type="text" placeholder="#ffffff 或 rgba(...)"><input id="prop-bg-color-picker" type="color" value="#000000" aria-label="选择组件背景颜色"><button type="button" id="btn-bg-eyedropper" title="从屏幕吸取组件背景颜色">吸色</button></div>
+        <label for="prop-bg-color">组件背景底色</label>
+        <div class="color-row"><input id="prop-bg-color" type="text" placeholder="#ffffff 或 rgba(...)" aria-describedby="background-color-error"><input id="prop-bg-color-picker" type="color" value="#000000" aria-label="选择组件背景颜色"><button type="button" id="btn-bg-eyedropper" title="从屏幕吸取组件背景颜色">吸色</button></div>
+        <small id="background-color-error" class="field-error" role="status" hidden>请输入有效的组件背景颜色</small>
         <label class="alpha-label" for="prop-bg-alpha">背景不透明度</label>
-        <div class="alpha-row"><input id="prop-bg-alpha" type="range" min="0" max="100" value="100"><input id="prop-bg-alpha-number" type="number" min="0" max="100" value="100" aria-label="背景不透明度百分比"><span>%</span></div>
-        <button id="btn-apply-background" class="block">应用组件背景</button>
+        <div class="alpha-row"><input id="prop-bg-alpha" type="range" min="0" max="100" value="100"><input id="prop-bg-alpha-number" type="number" min="0" max="100" value="100" aria-label="背景不透明度百分比" aria-describedby="background-alpha-error"><span>%</span></div>
+        <small id="background-alpha-error" class="field-error" role="status" hidden>不透明度请输入 0 到 100 之间的数值</small>
       </div>
-      <div id="appearance-mount"></div>
+      </details>
+      <details class="inspector-section" data-inspector-section="appearance" open>
+        <summary>外观</summary>
+        <div class="field" id="component-shape-properties" hidden>
+          <label>图形样式</label>
+          <div class="grid2"><div><span>描边宽度（px）</span><input id="component-border-width" type="number" min="0" max="100" step="1"></div><div><span>圆角（px）</span><input id="component-border-radius" type="number" min="0" max="500" step="1"></div></div>
+          <label class="component-label" for="component-border-style">描边样式</label>
+          <select id="component-border-style"><option value="none">无</option><option value="solid">实线</option><option value="dashed">虚线</option><option value="dotted">点线</option></select>
+          <label class="component-label" for="component-border-color">描边颜色</label>
+          <input id="component-border-color" type="color" value="#000000">
+        </div>
+        <div class="field" id="component-select-properties" hidden>
+          <label for="component-options">下拉选项</label>
+          <textarea id="component-options" rows="4" placeholder="每行一个选项，格式：名称|值"></textarea>
+          <small class="component-hint" id="component-options-hint">每行一个选项；名称和值不同时用 | 分隔。</small>
+        </div>
+        <div class="field" id="component-input-properties" hidden>
+          <label for="component-placeholder">输入提示</label><input id="component-placeholder" type="text" placeholder="请输入提示文字">
+        </div>
+        <div class="field" id="component-control-properties" hidden>
+          <label><input id="component-disabled" type="checkbox"> 禁用控件</label>
+          <label id="component-checked-row" hidden><input id="component-checked" type="checkbox"> 默认选中</label>
+        </div>
+        <div id="appearance-mount"></div>
+      </details>
+      <details class="inspector-section" data-inspector-section="layers" open>
+        <summary>层级</summary>
       <div class="field">
         <label>同级排序</label>
         <div class="row">
@@ -188,7 +203,19 @@
           <button id="btn-move-back" type="button">置于底层</button>
         </div>
       </div>
+      </details>
       <button id="btn-delete" class="danger block">删除元素</button>
+      </div>
+      <div id="inspector-interaction" role="tabpanel" aria-labelledby="inspector-tab-interaction" hidden>
+        <div class="field" id="interaction-field">
+          <label for="interaction-action">点击交互</label>
+          <select id="interaction-action"><option value="navigate">打开链接／跳转页面</option><option value="show">显示元件</option><option value="hide">隐藏元件</option><option value="text">修改元件文字</option></select>
+          <div id="interaction-target-fields" hidden><label class="component-label" for="interaction-target">目标元件</label><div class="row"><input id="interaction-target" type="text" placeholder="选择元件或输入选择器"><button id="interaction-pick-target" type="button">画布选择</button></div></div>
+          <div id="interaction-value-field"><label class="component-label" id="interaction-value-label" for="interaction-value">跳转地址</label><input id="interaction-value" type="text" placeholder="相对路径、#锚点或 https:// 链接"></div>
+          <div class="row"><button id="interaction-apply" type="button">保存交互</button><button id="interaction-clear" type="button">清除交互</button></div>
+          <small class="component-hint">切换至交互模式或保存后预览，可测试点击效果。</small>
+        </div>
+      </div>
     </div>
   </aside>
 </main>
@@ -226,6 +253,9 @@
 <script src="appearance-controls.js"></script>
 <script src="context-menu.js"></script>
 <script src="patch-compression.js"></script>
+<script src="feedback.js"></script>
+<script src="panel-controls.js"></script>
+<script src="numeric-controls.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

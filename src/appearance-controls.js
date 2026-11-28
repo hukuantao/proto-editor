@@ -23,6 +23,18 @@
     var doc = options.document, win = doc.defaultView, mount = options.mount;
     var current = null, cached = {}, copied = null, version = 0;
     function control(id) { return doc.getElementById('appearance-' + id); }
+    function fieldError(input, message) {
+      var id = input.id + '-error', hint = doc.getElementById(id);
+      if (!hint && message) {
+        hint = doc.createElement('small'); hint.id = id; hint.className = 'field-error';
+        hint.setAttribute('role', 'status'); input.parentNode.insertBefore(hint, input.nextSibling);
+      }
+      if (hint) { hint.textContent = message || ''; hint.hidden = !message; }
+      var described = (input.getAttribute('aria-describedby') || '').split(/\s+/).filter(function (item) { return item && item !== id; });
+      if (message) { described.push(id); input.setAttribute('aria-invalid', 'true'); }
+      else input.removeAttribute('aria-invalid');
+      if (described.length) input.setAttribute('aria-describedby', described.join(' ')); else input.removeAttribute('aria-describedby');
+    }
     function fields(label, prefix, names) {
       return '<label>' + label + '</label><div class="grid2">' + names.map(function (name) {
         return '<div><span>' + name[0] + '</span><input type="number" min="0" max="2000" step="1" id="appearance-' + prefix + name[1] + '"></div>';
@@ -50,9 +62,11 @@
     lengths.forEach(function (property) {
       var input = control(property);
       input.addEventListener('input', function () {
-        if (input.value === '') return;
+        if (input.value === '' && !(input.validity && input.validity.badInput)) { fieldError(input, ''); return; }
         var n = Number(input.value);
-        if (Number.isFinite(n) && n >= 0 && n <= 2000) sendStyle(property, n + 'px', input);
+        var valid = !(input.validity && input.validity.badInput) && Number.isFinite(n) && n >= 0 && n <= 2000;
+        fieldError(input, valid ? '' : '请输入 0 到 2000 之间的数值');
+        if (valid) sendStyle(property, n + 'px', input);
       });
       input.addEventListener('change', function () { if (input.value === '') sendStyle(property, '', input); options.endLiveGroup(input); });
       input.addEventListener('blur', function () { options.endLiveGroup(input); });
@@ -74,35 +88,44 @@
     control('box-shadow').addEventListener('input', function () {
       var value = this.value.trim(), style = doc.createElement('span').style;
       style.boxShadow = value;
+      fieldError(this, value && !style.boxShadow ? '请输入有效的阴影样式' : '');
       if (value && !style.boxShadow) return;
       sendStyle('box-shadow', value, this);
     });
     control('box-shadow').addEventListener('blur', function () { options.endLiveGroup(this); });
     control('rotate').addEventListener('input', function () {
-      if (this.value === '') return;
+      if (this.value === '' && !(this.validity && this.validity.badInput)) { fieldError(this, ''); return; }
       var n = Number(this.value);
-      if (Number.isFinite(n) && Math.abs(n) <= 3600) sendStyle('rotate', n + 'deg', this);
+      var valid = !(this.validity && this.validity.badInput) && Number.isFinite(n) && Math.abs(n) <= 3600;
+      fieldError(this, valid ? '' : '旋转角度请输入 -3600 到 3600 之间的数值');
+      if (valid) sendStyle('rotate', n + 'deg', this);
     });
     control('rotate').addEventListener('change', function () { if (this.value === '') sendStyle('rotate', '', this); options.endLiveGroup(this); });
+    control('image-src').addEventListener('input', function () {
+      if (this.getAttribute('aria-invalid') === 'true') fieldError(this, imageUrlIsSafe(this.value.trim()) ? '' : '请输入有效的图片地址');
+    });
     control('image-src').addEventListener('change', function () {
       var value = this.value.trim();
-      if (!imageUrlIsSafe(value)) { options.status('请输入有效的图片地址'); return; }
+      var valid = imageUrlIsSafe(value);
+      fieldError(this, valid ? '' : '请输入有效的图片地址');
+      if (!valid) { options.status('请输入有效的图片地址'); return; }
       if (current && current.tag === 'img') options.sendLive({ cmd: 'applyComponentAttr', name: 'src', value: value || null }, this);
       options.endLiveGroup(this);
     });
     control('image-file').addEventListener('change', function () {
       var file = this.files && this.files[0], selectionVersion = version, input = this;
       if (!file || !current || current.tag !== 'img') return;
-      if (!/^image\/(png|jpeg|gif|webp)$/i.test(file.type) || file.size > 10 * 1024 * 1024) { options.status('请选择不超过 10MB 的 PNG、JPEG、GIF 或 WebP 图片'); input.value = ''; return; }
+      if (!/^image\/(png|jpeg|gif|webp)$/i.test(file.type) || file.size > 10 * 1024 * 1024) { fieldError(input, '请选择不超过 10MB 的 PNG、JPEG、GIF 或 WebP 图片'); options.status('请选择不超过 10MB 的 PNG、JPEG、GIF 或 WebP 图片'); input.value = ''; return; }
+      fieldError(input, '');
       var reader = new win.FileReader();
       reader.onload = function () {
         if (selectionVersion !== version || !current || current.tag !== 'img') return;
-        if (!imageUrlIsSafe(String(reader.result))) { options.status('图片读取失败'); return; }
+        if (!imageUrlIsSafe(String(reader.result))) { fieldError(input, '图片读取失败'); options.status('图片读取失败'); return; }
         control('image-src').value = reader.result;
         options.sendLive({ cmd: 'applyComponentAttr', name: 'src', value: reader.result }, input);
         options.endLiveGroup(input); input.value = '';
       };
-      reader.onerror = function () { options.status('图片读取失败'); input.value = ''; };
+      reader.onerror = function () { fieldError(input, '图片读取失败'); options.status('图片读取失败'); input.value = ''; };
       reader.readAsDataURL(file);
     });
     control('copy').addEventListener('click', function () {
@@ -138,6 +161,7 @@
     }
     return { show: function (info) {
       version++; current = info || null; cached = Object.assign({}, info && info.appearance || {});
+      lengths.concat(['box-shadow', 'rotate', 'image-src', 'image-file']).forEach(function (id) { fieldError(control(id), ''); });
       control('image').hidden = !info || info.tag !== 'img';
       if (!info) return;
       renderAppearance();

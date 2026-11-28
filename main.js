@@ -111,7 +111,7 @@ const SHORTCUT_ACTIONS = [
   { action: 'toggle-library', label: '显示 / 隐藏组件库', default: 'CmdOrCtrl+B', description: '收起或展开左侧组件库' },
   { action: 'delete', label: '删除所选元素', default: 'Delete', description: '删除当前选中的原型元素' },
   { action: 'cancel-place', label: '取消放置', default: 'Esc', description: '退出组件放置状态' },
-  { action: 'help', label: '快捷键说明', default: 'F1', description: '在状态栏显示当前快捷键' },
+  { action: 'help', label: '快捷键说明', default: 'F1', description: '打开快捷键速查' },
   { action: 'shortcut-settings', label: '快捷键设置…', default: '', description: '打开快捷键设置窗口' },
   { action: 'default-browser', label: '改用系统默认浏览器', default: '', description: '清除已指定的预览浏览器' }
 ];

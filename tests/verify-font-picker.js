@@ -24,11 +24,9 @@ assert.strictEqual(input.value, '"Segoe UI", sans-serif', 'custom existing font 
 picker.value = 'Microsoft YaHei';
 picker.dispatchEvent(new window.Event('change', { bubbles: true }));
 assert.strictEqual(input.value, 'Microsoft YaHei', 'selecting a preset updates the font');
-doc.getElementById('btn-apply-font').click();
 assert.strictEqual(sent.at(-1).css['font-family'], 'Microsoft YaHei', 'selected preset is applied');
 input.value = 'Custom Font, serif';
 input.dispatchEvent(new window.Event('input', { bubbles: true }));
-doc.getElementById('btn-apply-font').click();
 assert.strictEqual(sent.at(-1).css['font-family'], 'Custom Font, serif', 'custom input remains editable');
 selectItem('Arial');
 assert.strictEqual(picker.value, 'Arial', 'known font selection is restored');

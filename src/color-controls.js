@@ -61,31 +61,32 @@
       if (parsed && (/^(?:rgba|hsla)\(/i.test(bg.value.trim()) || /\//.test(bg.value) || /^transparent$/i.test(bg.value.trim()) || /^#(?:[0-9a-f]{4}|[0-9a-f]{8})$/i.test(bg.value.trim()))) syncAlpha(Math.round(parsed.alpha * 100));
       else if (parsed && transparentDefault) syncAlpha(100);
       if (parsed) transparentDefault = false;
-      applyBackground(bg, true);
+      applyBackground(bg);
     });
     bgPicker.addEventListener('input', function () {
       if (transparentDefault) { syncAlpha(100); transparentDefault = false; }
       bg.value = bgPicker.value;
-      applyBackground(bgPicker, true);
+      applyBackground(bgPicker);
     });
     el('btn-bg-eyedropper').addEventListener('click', function () { eyedropper(bg, bgPicker); });
-    alpha.addEventListener('input', function () { transparentDefault = false; alphaNumber.value = alpha.value; applyBackground(alpha, true); });
-    alphaNumber.addEventListener('input', function () { transparentDefault = false; if (alphaNumber.value !== '') alpha.value = alphaNumber.value; applyBackground(alphaNumber, true); });
-    function applyBackground(source, automatic) {
+    alpha.addEventListener('input', function () { transparentDefault = false; alphaNumber.value = alpha.value; applyBackground(alpha); });
+    alphaNumber.addEventListener('input', function () { transparentDefault = false; if (alphaNumber.value !== '') alpha.value = alphaNumber.value; applyBackground(alphaNumber); });
+    function applyBackground(source) {
       if (!selected) return;
       var parsed = syncPicker(bg, bgPicker), percent = Number(alphaNumber.value);
-      if (!parsed) { if (!automatic) options.status('请输入有效的组件背景颜色'); return; }
-      if (alphaNumber.value === '' || !Number.isFinite(percent) || percent < 0 || percent > 100) {
-        if (!automatic) options.status('不透明度请输入 0 到 100 之间的数值'); return;
-      }
+      var alphaValid = alphaNumber.value !== '' && Number.isFinite(percent) && percent >= 0 && percent <= 100;
+      // 直接在字段旁说明无效输入，修正后自动清除提示。
+      el('background-color-error').hidden = !!parsed;
+      el('background-alpha-error').hidden = alphaValid;
+      bg.setAttribute('aria-invalid', String(!parsed));
+      alphaNumber.setAttribute('aria-invalid', String(!alphaValid));
+      if (!parsed || !alphaValid) return;
       var value = toRgba(parsed.hex, percent);
       if (value === baseline) return;
       if (options.sendLive) options.sendLive({ cmd: 'applyStyle', css: { 'background-color': value } }, source);
       else options.send({ cmd: 'applyStyle', css: { 'background-color': value } });
       baseline = value;
-      if (!automatic) options.status('已应用组件背景颜色');
     }
-    el('btn-apply-background').addEventListener('click', function () { applyBackground(this, false); });
     [textPicker, bg, bgPicker, alpha, alphaNumber].forEach(function (input) {
       function endGroup() {
         if (!options.endLiveGroup) return;
@@ -98,6 +99,9 @@
     return { show: function (info) {
       selectionVersion++;
       selected = !!info;
+      el('background-color-error').hidden = true;
+      el('background-alpha-error').hidden = true;
+      bg.removeAttribute('aria-invalid'); alphaNumber.removeAttribute('aria-invalid');
       if (!info) { baseline = null; return; }
       syncPicker(text, textPicker);
       var color = info.backgroundColor || 'transparent';

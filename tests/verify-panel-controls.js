@@ -1,0 +1,27 @@
+﻿/* 面板标签和折叠状态必须可切换、持久化并同步辅助线按钮。 */
+'use strict';
+var assert = require('assert');
+var fs = require('fs');
+var JSDOM = require('jsdom').JSDOM;
+var html = '<!doctype html><body><button id="inspector-tab-design"></button><button id="inspector-tab-interaction"></button><div id="inspector-design"><details data-inspector-section="text" open><summary>文字</summary></details></div><div id="inspector-interaction" hidden></div><button id="sidebar-tab-components"></button><button id="sidebar-tab-layers"></button><div id="sidebar-components"></div><div id="layers-panel" hidden></div><button id="guide-visibility-toggle"></button><input id="guide-visible" type="checkbox" checked></body>';
+var dom = new JSDOM(html, { runScripts: 'outside-only', url:'https://editor.local' });
+var w = dom.window, d = w.document;
+assert.ok(fs.existsSync('src/panel-controls.js'), '应提供面板交互模块');
+w.eval(fs.readFileSync('src/panel-controls.js','utf8'));
+w.PEPanelControls.init({document:d});
+d.querySelector('#inspector-tab-interaction').click();
+assert.strictEqual(d.querySelector('#inspector-interaction').hidden, false);
+assert.strictEqual(d.querySelector('#inspector-design').hidden, true);
+d.querySelector('#inspector-tab-interaction').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+assert.strictEqual(d.querySelector('#inspector-design').hidden, false, '方向键应能切换页签');
+assert.strictEqual(d.activeElement, d.querySelector('#inspector-tab-design'), '键盘切换时焦点随页签移动');
+d.querySelector('#sidebar-tab-layers').click();
+assert.strictEqual(d.querySelector('#layers-panel').hidden, false);
+assert.strictEqual(d.querySelector('#sidebar-components').hidden, true);
+d.querySelector('#guide-visibility-toggle').click();
+assert.strictEqual(d.querySelector('#guide-visible').checked, false);
+assert.strictEqual(d.querySelector('#guide-visibility-toggle').getAttribute('aria-pressed'), 'false');
+var section=d.querySelector('details'); section.open=false; section.dispatchEvent(new w.Event('toggle'));
+assert.strictEqual(JSON.parse(w.localStorage.getItem('proto-editor-inspector-sections-v1')).text,false);
+dom.window.close();
+console.log('面板标签、辅助线按钮与折叠状态检查通过');

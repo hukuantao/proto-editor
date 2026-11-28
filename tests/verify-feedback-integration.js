@@ -1,0 +1,21 @@
+/* 速查窗口打开时，原生菜单动作不能穿透修改画布。 */
+'use strict';
+var assert = require('assert'), fs = require('fs'), JSDOM = require('jsdom').JSDOM;
+var dom = new JSDOM(fs.readFileSync('src/index.html', 'utf8'), { runScripts: 'outside-only', url: 'https://editor.local/' });
+var w = dom.window, doc = w.document, menu, sent = [];
+w.pe = { getRuntime: function () { return Promise.resolve({}); }, onMenuAction: function (fn) { menu = fn; }, cleanupPreview: function () {} };
+w.eval(fs.readFileSync('src/component-library.js', 'utf8'));
+w.eval(fs.readFileSync('src/feedback.js', 'utf8'));
+w.eval(fs.readFileSync('src/editor.js', 'utf8'));
+doc.getElementById('preview').send = function (_, value) { sent.push(value); };
+menu('help');
+assert.ok(doc.querySelector('[role="dialog"][aria-label="快捷键速查"]'), '帮助动作应打开速查');
+assert.match(doc.querySelector('.pe-help-dialog').textContent, /方向键/, '速查包含微调按键');
+menu('delete');
+assert.ok(!sent.some(function (item) { return item.cmd === 'delete'; }), '模态窗口打开时不得删除画布元件');
+menu('help');
+assert.strictEqual(doc.querySelector('[role="dialog"][aria-label="快捷键速查"]'), null, '再次触发帮助可关闭速查');
+menu('delete');
+assert.ok(sent.some(function (item) { return item.cmd === 'delete'; }), '关闭后恢复画布快捷键');
+dom.window.close();
+console.log('快捷键速查模态保护检查通过');

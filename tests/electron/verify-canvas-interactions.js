@@ -41,6 +41,9 @@ app.whenReady().then(async function () {
   await waitFor('预览允许交互', () => win.webContents.executeJavaScript(`(function(){var v=document.querySelector('#preview');return v && getComputedStyle(v).pointerEvents !== 'none';})()`));
   win.show(); win.focus();
   await waitFor('编辑器窗口获得焦点', () => win.isFocused());
+  // 等待 webview 完成首帧合成，避免窗口刚显示时真实坐标点击被丢弃。
+  await win.webContents.capturePage();
+  await delay(150);
   win.webContents.debugger.attach('1.3');
   const devtools = win.webContents.debugger;
   async function input(type, x, y, extra) {
