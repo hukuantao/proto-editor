@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"01a235e7"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Codex is ignoring 2 unrecognized configuration settings."}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"reasoning","text":"思考"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"{\"message\":\"一加一等于二。\",\"patches\":[]}"}}
+{"type":"turn.completed","usage":{"input_tokens":35021,"output_tokens":50}}

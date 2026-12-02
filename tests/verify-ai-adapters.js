@@ -1,0 +1,50 @@
+'use strict';
+/* 适配器：参数固定、事件流解析为统一事件、只产生一个终止事件。 */
+const assert = require('assert'), fs = require('fs'), path = require('path');
+const claude = require('../ai-adapters/claude'), codex = require('../ai-adapters/codex');
+function feed(adapter, fixture, code, stderr) {
+  const parser = adapter.createParser(), events = [];
+  fs.readFileSync(path.join(__dirname, 'fixtures', 'ai', fixture), 'utf8').split(/\r?\n/).filter(Boolean)
+    .forEach(line => events.push(...parser.line(line)));
+  events.push(...parser.end(code, stderr || ''));
+  return events;
+}
+function terminal(events) { return events.filter(e => e.type !== 'progress'); }
+
+const schema = { type: 'object' };
+const claudeArgs = claude.buildArgs({ schema, schemaFile: '', workDir: 'W' });
+assert.deepStrictEqual(claudeArgs, ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '',
+  '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands', '--no-session-persistence',
+  '--json-schema', '{"type":"object"}']);
+assert.ok(!claudeArgs.includes('--bare'), '不能使用 --bare：它不读取 OAuth 登录');
+assert.strictEqual(claude.needsSchemaFile, false);
+assert.deepStrictEqual(codex.buildArgs({ schema, schemaFile: 'S.json', workDir: 'W' }),
+  ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-schema', 'S.json', '-C', 'W', '-']);
+assert.strictEqual(codex.needsSchemaFile, true);
+
+let events = feed(claude, 'claude-auth-fail.jsonl', 1);
+assert.deepStrictEqual(terminal(events), [{ type: 'error', code: 'auth', message: 'Not logged in · Please run /login' }], 'is_error 优先于 subtype');
+events = feed(claude, 'claude-success.jsonl', 0);
+assert.deepStrictEqual(terminal(events), [{ type: 'result', data: { message: '已改为圆角', patches: [] } }]);
+assert.ok(events.some(e => e.type === 'progress'));
+// 没有 structured_output 时退回 result 文本。
+let parser = claude.createParser();
+assert.deepStrictEqual(parser.line('{"type":"result","is_error":false,"result":"{\\"message\\":\\"m\\",\\"patches\\":[]}"}'),
+  [{ type: 'result', data: '{"message":"m","patches":[]}' }]);
+assert.deepStrictEqual(parser.end(0, ''), [], '已终止后 end 不再产生事件');
+parser = claude.createParser();
+assert.deepStrictEqual(parser.line('not json'), []);
+assert.strictEqual(parser.end(2, 'boom')[0].code, 'exit');
+
+events = feed(codex, 'codex-success.jsonl', 0);
+assert.deepStrictEqual(terminal(events), [{ type: 'result', data: '{"message":"一加一等于二。","patches":[]}' }], '配置警告 item 不是失败');
+events = feed(codex, 'codex-failed.jsonl', 1);
+assert.deepStrictEqual(terminal(events), [{ type: 'error', code: 'auth', message: '401 Unauthorized: please run codex login' }]);
+parser = codex.createParser();
+parser.line('{"type":"turn.started"}');
+assert.deepStrictEqual(parser.line('{"type":"turn.completed"}'), [{ type: 'error', code: 'parse', message: 'Codex 没有返回结果' }]);
+parser = codex.createParser();
+parser.line('{"type":"error","message":"stream disconnected"}');
+const ended = parser.end(1, '');
+assert.strictEqual(ended[0].code, 'exit'); assert.match(ended[0].message, /stream disconnected/);
+console.log('AI 适配器参数与事件解析检查通过');

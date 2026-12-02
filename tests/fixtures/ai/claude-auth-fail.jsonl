@@ -1,0 +1,4 @@
+{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup"}
+{"type":"system","subtype":"init","cwd":"C:\\Temp\\x","tools":["StructuredOutput"]}
+{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in · Please run /login"}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}

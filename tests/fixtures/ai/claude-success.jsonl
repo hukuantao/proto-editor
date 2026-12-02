@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","cwd":"C:\\Temp\\x","tools":["StructuredOutput"]}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"message":"已改为圆角","patches":[]}}

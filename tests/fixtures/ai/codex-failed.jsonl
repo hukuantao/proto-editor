@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"x"}
+{"type":"turn.started"}
+{"type":"error","message":"stream disconnected, retrying"}
+{"type":"turn.failed","error":{"message":"401 Unauthorized: please run codex login"}}
