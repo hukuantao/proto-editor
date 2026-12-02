@@ -35,6 +35,11 @@ assert.deepStrictEqual(parser.end(0, ''), [], '已终止后 end 不再产生事�
 parser = claude.createParser();
 assert.deepStrictEqual(parser.line('not json'), []);
 assert.strictEqual(parser.end(2, 'boom')[0].code, 'exit');
+// 回归：无关的 authentication 字样不应判为认证失败；authentication_failed 仍判为 auth。
+parser = claude.createParser();
+assert.strictEqual(parser.end(1, 'authentication header present')[0].code, 'exit');
+parser = claude.createParser();
+assert.strictEqual(parser.end(1, 'authentication_failed')[0].code, 'auth');
 
 events = feed(codex, 'codex-success.jsonl', 0);
 assert.deepStrictEqual(terminal(events), [{ type: 'result', data: '{"message":"一加一等于二。","patches":[]}' }], '配置警告 item 不是失败');
@@ -47,4 +52,11 @@ parser = codex.createParser();
 parser.line('{"type":"error","message":"stream disconnected"}');
 const ended = parser.end(1, '');
 assert.strictEqual(ended[0].code, 'exit'); assert.match(ended[0].message, /stream disconnected/);
+// 回归：超时与 UUID 片段中的 401 不应判为认证失败；真正的登录提示仍判为 auth。
+parser = codex.createParser();
+assert.strictEqual(parser.end(1, 'timeout after 14012ms')[0].code, 'exit');
+parser = codex.createParser();
+assert.strictEqual(parser.end(1, 'trace 0192e401-7d2a-4c1b-9f3e-5a6b7c8d9e0f timed out')[0].code, 'exit');
+parser = codex.createParser();
+assert.strictEqual(parser.end(1, 'please run codex login')[0].code, 'auth');
 console.log('AI 适配器参数与事件解析检查通过');

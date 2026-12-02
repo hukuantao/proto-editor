@@ -9,7 +9,7 @@ exports.buildArgs = function (options) {
     '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands', '--no-session-persistence',
     '--json-schema', JSON.stringify(options.schema)];
 };
-function authLike(text) { return /not logged in|\/login|authentication|unauthori[sz]ed|invalid api key/i.test(String(text || '')); }
+function authLike(text) { return /not logged in|\/login|authentication[ _](failed|required|error)|unauthori[sz]ed|invalid api key/i.test(String(text || '')); }
 exports.createParser = function () {
   var done = false, authFailed = false;
   function finish(event) { if (done) return []; done = true; return [event]; }

@@ -8,7 +8,7 @@ exports.buildArgs = function (options) {
   return ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
     '--output-schema', options.schemaFile, '-C', options.workDir, '-'];
 };
-function authLike(text) { return /login|401|unauthori[sz]ed|authentication/i.test(String(text || '')); }
+function authLike(text) { return /\b401\b|unauthori[sz]ed|not logged in|codex login|please (log ?in|run .*login)/i.test(String(text || '')); }
 exports.createParser = function () {
   var done = false, last = '', lastError = '';
   function finish(event) { if (done) return []; done = true; return [event]; }
