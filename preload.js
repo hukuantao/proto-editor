@@ -53,5 +53,16 @@ contextBridge.exposeInMainWorld('pe', {
   getShortcuts: () => ipcRenderer.invoke('get-shortcuts'),
   saveShortcuts: (shortcuts) => ipcRenderer.invoke('save-shortcuts', { shortcuts }),
   resetShortcuts: () => ipcRenderer.invoke('reset-shortcuts'),
-  setShortcutCapture: (on) => ipcRenderer.invoke('set-shortcut-capture', { on })
+  setShortcutCapture: (on) => ipcRenderer.invoke('set-shortcut-capture', { on }),
+  // AI 助手：请求与事件全部经主进程，渲染层不接触子进程。
+  ai: {
+    detect: () => ipcRenderer.invoke('ai-detect'),
+    run: (payload) => ipcRenderer.invoke('ai-run', payload),
+    cancel: (requestId) => ipcRenderer.invoke('ai-cancel', { requestId }),
+    getSettings: () => ipcRenderer.invoke('ai-get-settings'),
+    saveSettings: (settings) => ipcRenderer.invoke('ai-save-settings', settings),
+    confirmPending: (label) => ipcRenderer.invoke('ai-confirm-pending', label),
+    confirmPrivacy: () => ipcRenderer.invoke('ai-confirm-privacy'),
+    onEvent: (callback) => ipcRenderer.on('ai-event', (_event, value) => callback(value))
+  }
 });

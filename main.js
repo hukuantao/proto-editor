@@ -25,6 +25,12 @@ const recoveryService = require('./recovery-service')(ipcMain, {
   app: app, opened: openedPreviewSources, pathKey: previewPathKey, log: logLine,
   dialog: dialog, getWindow: function () { return mainWindow; }
 });
+// AI 助手：agent 只在主进程启动；只接受编辑器主窗口发来的请求。
+const aiService = require('./ai-service')(ipcMain, {
+  app: app, log: logLine, dialog: dialog, getWindow: function () { return mainWindow; },
+  isTrustedSender: function (event) { return !!(mainWindow && event && event.sender === mainWindow.webContents); }
+});
+if (app.on) app.on('will-quit', function () { aiService.cancelAll(); });
 // 退出提醒：渲染层每次补丁/保存后同步脏状态；主进程关闭窗口时据此询问。
 let rendererDirty = false;
 let closingConfirmed = false;
