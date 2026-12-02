@@ -95,6 +95,8 @@
   // 否则会被忽略，交互层注入不进去。
   var wv = document.createElement('webview');
   wv.id = 'preview';
+  // 宿主与 inject.js 同目录，先设置预加载路径再将 webview 接入文档。
+  if (window.location.protocol === 'file:') wv.setAttribute('preload', new URL('inject.js', window.location.href).href);
 
   // 画布容器：webview 放进 stage，平移时整体移动 stage（即“画布”本身）。
   // 之前把平移交给原型内部 window.scrollBy，滚的是原型页面的内容，
@@ -195,13 +197,19 @@
   $('canvas').appendChild(panLayer);
 
   // 注入脚本路径与运行时源码由主进程提供（沙箱 preload 里没有 fs）。
+  var runtimeFailure = '';
   var runtimeReady = api.getRuntime().then(function (rt) {
     runtimeSource = (rt && rt.source) || '';
-    // preload 必须在 webview 插入文档（触发导航）之前写好，否则不生效。
-    if (rt && rt.injectUrl) wv.setAttribute('preload', rt.injectUrl);
+    // 挂载后不能更换预加载脚本；路径不一致时中止预览。
+    if (rt && rt.injectUrl) {
+      var initialPreload = wv.getAttribute('preload');
+      if (initialPreload && initialPreload !== rt.injectUrl) throw new Error('预加载脚本路径不一致');
+      if (!initialPreload) wv.setAttribute('preload', rt.injectUrl);
+    }
     return rt;
   }).catch(function (e) {
-    setStatus('加载编辑器运行时失败：' + ((e && e.message) || e));
+    runtimeFailure = '加载编辑器运行时失败：' + ((e && e.message) || e);
+    setStatus(runtimeFailure);
     return null;
   });
 
@@ -760,6 +768,7 @@
     expectedPreviewUrl = nextUrl;
     // 必须等 preload 写好且 webview 已入 DOM 再导航，否则交互层注入不进去。
     runtimeReady.then(async function () {
+      if (runtimeFailure) throw new Error(runtimeFailure);
       if (expectedGuestSession !== session) return;
       if (typeof api.registerPreviewSession === 'function') {
         var authorized = await api.registerPreviewSession({ path: target, sequence: sequence });
@@ -911,6 +920,7 @@
       activeRecovery(state.path);
       refreshPages();
       restoreGuides(r.path);
+      restoreArtboard(r.path);
       if (layersPanel) layersPanel.restore(r.path);
       state.clean = typeof r.clean === 'string' ? r.clean : '';
       state.patches = Array.isArray(r.patches) ? r.patches : [];
@@ -918,8 +928,8 @@
       state.savedPatches = JSON.stringify(state.patches);
       if (recoveryChoice === 'restore') state.patches = recovery.patches;
       state.undo = []; state.redo = [];
-      showSelection(null);
       undoHistoryIds = []; redoHistoryIds = [];
+      showSelection(null);
       // direct 表示预览文件写不进去（目录受保护/被安全软件拦截），改为直接显示原文件。
       previewPath = (wp && wp.file) || (wp && wp.target) || r.path;
       resetPan();   // 换原型时画布回到原位，避免沿用上一个文件的平移偏移
@@ -978,8 +988,8 @@
       state.savedPatches = JSON.stringify(state.patches);
       state.revision = r.revision || '';
       state.undo = []; state.redo = [];
-      previewPath = (wp && wp.file) || (wp && wp.target) || sourcePath;
       undoHistoryIds = []; redoHistoryIds = [];
+      previewPath = (wp && wp.file) || (wp && wp.target) || sourcePath;
       showSelection(null);
       resetPan();
       loadPreview(viewState ? { state: viewState.state } : (lastGuestView ? { state: lastGuestView } : null));
@@ -1061,18 +1071,18 @@
       var liveRequest = d.liveRequest, group = d.liveGroup;
       delete d.liveRequest; delete d.liveGroup;
       if (sameGroup) {
-        if (d.type === 'style') d.css = Object.assign({}, previous.css, d.css);
         if (undoHistoryIds.length) undoHistoryIds[undoHistoryIds.length - 1].push(d.id);
+        if (d.type === 'style') d.css = Object.assign({}, previous.css, d.css);
         state.patches[state.patches.length - 1] = d;
       } else {
         state.undo.push(JSON.parse(JSON.stringify(state.patches)));
-        state.patches.push(d);
         undoHistoryIds.push([d.id]);
+        state.patches.push(d);
       }
       lastLiveGroup = group || null;
       state.redo = [];
-      refreshCounts();
       redoHistoryIds = [];
+      refreshCounts();
       syncRuntimePatches();
       if (liveRequest && livePending[liveRequest + ':resolve']) livePending[liveRequest + ':resolve'](true);
     } else if (ch === 'pe-live-failed') {
@@ -1102,11 +1112,11 @@
       if (contextMenu) contextMenu.hide();
     } else if (ch === 'pe-select') {
       showSelection(d);
-    } else if (ch === 'pe-position') {
-      updatePosition(d);
     } else if (ch === 'pe-ancestors' && state.selected && d && d.selector === state.selected.selector) {
       state.selected.ancestors = d.ancestors;
       renderBreadcrumb(state.selected);
+    } else if (ch === 'pe-position') {
+      updatePosition(d);
     } else if (ch === 'pe-interaction-target') {
       if (interactionControls) interactionControls.picked(d);
     } else if (ch === 'pe-placing') {
@@ -1205,7 +1215,6 @@
     if (colorControls) colorControls.show(info);
   }
 
-  // ---------- 属性面板操作 ----------
   // 祖先节点来自 guest；使用文本节点显示别名，选择器只用于定位和悬浮提示。
   function renderBreadcrumb(info) {
     var root = $('sel-tag');
@@ -1234,6 +1243,7 @@
     ancestors.slice(-5).forEach(function (item) { appendItem(root, item); });
   }
 
+  // ---------- 属性面板操作 ----------
   var textBaseline = '', positionBaseline = {};
   function updatePosition(position) {
     if (!state.selected || !position || position.selector !== state.selected.selector) return;
@@ -1374,10 +1384,10 @@
     var view = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
     if (state.path !== path || activeGuestSession !== session || JSON.stringify(state.patches) !== current) return false;
     state.undo.push(JSON.parse(JSON.stringify(state.patches)));
-    state.redo = [];
     undoHistoryIds.push([]);
-    state.patches = snapshot;
+    state.redo = [];
     redoHistoryIds = [];
+    state.patches = snapshot;
     loadPreview(view ? { state: view.state } : (lastGuestView ? { state: lastGuestView } : null));
     refreshCounts();
     return true;
@@ -1385,6 +1395,9 @@
   async function applyHistory(direction) {
     if (historyBusy) return;
     historyBusy = true;
+    // 待画布回执期间允许用户排队执行相反方向的历史操作。
+    if (direction === 'undo' && state.undo.length) $('btn-redo').disabled = false;
+    if (direction === 'redo' && state.redo.length) $('btn-undo').disabled = false;
     try {
       await flushPendingProperties();
       var from = direction === 'undo' ? state.undo : state.redo;
@@ -1422,24 +1435,118 @@
       }
       refreshCounts();
     } catch (e) { setStatus(e.message); }
-    finally { historyBusy = false; }
+    finally {
+      historyBusy = false;
+      $('btn-undo').disabled = state.undo.length === 0;
+      $('btn-redo').disabled = state.redo.length === 0;
+    }
   }
+  // 按触发顺序处理历史操作，并阻止旧文档的请求落到新会话。
+  var historyQueue = Promise.resolve();
+  function queueHistory(direction) {
+    var path = state.path, session = activeGuestSession;
+    historyQueue = historyQueue.then(function () {
+      if (state.path !== path || activeGuestSession !== session) return;
+      return applyHistory(direction);
+    }).catch(function (e) { setStatus((e && e.message) || String(e)); });
+    return historyQueue;
+  }
+  function doUndo() { return queueHistory('undo'); }
+  function doRedo() { return queueHistory('redo'); }
   $('btn-undo').addEventListener('click', doUndo);
-  function doUndo() { return applyHistory('undo'); }
-  function doRedo() { return applyHistory('redo'); }
   $('btn-redo').addEventListener('click', doRedo);
 
   // ---------- 缩放 / 平移 ----------
+  // 画板设置属于编辑器状态，按原型路径保存，不注入原型文件。
+  var artboard = { size: 'free', width: 1920, height: 1080 };
+  var artboardCache = {}, artboardStorageWarned = false;
+  var artboardPresets = {
+    '1920x1080': [1920, 1080], '1440x900': [1440, 900], '1366x768': [1366, 768],
+    '768x1024': [768, 1024], '375x812': [375, 812]
+  };
+  function artboardKey(path) { return 'proto-editor-artboard-v1:' + String(path || '').replace(/\\/g, '/').toLowerCase(); }
+  function validArtboardDimension(value) { return Number.isInteger(value) && value >= 1 && value <= 16384; }
+  function persistArtboard() {
+    if (!state.path) return;
+    var key = artboardKey(state.path), value = JSON.stringify(artboard);
+    artboardCache[key] = value;
+    try { window.localStorage.setItem(key, value); }
+    catch (e) {
+      if (!artboardStorageWarned) { artboardStorageWarned = true; setStatus('画板设置无法保存，仅本次运行有效'); }
+    }
+  }
+  function updateArtboardControls() {
+    $('artboard-size').value = artboard.size;
+    $('artboard-width').value = artboard.width;
+    $('artboard-height').value = artboard.height;
+    $('artboard-custom').hidden = artboard.size !== 'custom';
+  }
+  function restoreArtboard(path) {
+    var key = artboardKey(path), raw = artboardCache[key], saved = null;
+    try { raw = raw || window.localStorage.getItem(key); }
+    catch (e) {
+      if (!artboardStorageWarned) { artboardStorageWarned = true; setStatus('画板设置无法读取，仅本次运行有效'); }
+    }
+    try { saved = raw ? JSON.parse(raw) : null; } catch (e) { saved = null; }
+    artboard = { size: 'free', width: 1920, height: 1080 };
+    if (saved && (saved.size === 'free' || saved.size === 'custom' || artboardPresets[saved.size]) &&
+        validArtboardDimension(saved.width) && validArtboardDimension(saved.height)) {
+      artboard = { size: saved.size, width: saved.width, height: saved.height };
+    }
+    updateArtboardControls();
+    applyZoom();
+  }
+  function renderArtboard() {
+    var dimensions = artboardPresets[artboard.size] || [artboard.width, artboard.height];
+    // 宿主的物理显示尺寸随缩放变化，客户页的 CSS 视口保持设计尺寸。
+    stage.style.width = artboard.size === 'free' ? '100%' : (dimensions[0] * state.zoom) + 'px';
+    stage.style.height = artboard.size === 'free' ? '100%' : (dimensions[1] * state.zoom) + 'px';
+  }
   function applyZoom() {
-    if (wv.setZoomFactor) wv.setZoomFactor(state.zoom);
+    renderArtboard();
+    // 切换文件时 webview 可能尚未就绪，dom-ready 后会重新设置。
+    try { if (wv.setZoomFactor) wv.setZoomFactor(state.zoom); }
+    catch (e) { if (state.path && !/attached|ready|initialized/i.test(String(e.message))) setStatus('画布缩放失败：' + e.message); }
     $('btn-zoom-reset').textContent = Math.round(state.zoom * 100) + '%';
   }
-  function zoomIn() { state.zoom = Math.min(2, state.zoom + 0.1); applyZoom(); }
-  function zoomOut() { state.zoom = Math.max(0.5, state.zoom - 0.1); applyZoom(); }
+  function zoomIn() { state.zoom = Math.min(4, Math.round((state.zoom + 0.1) * 100) / 100); applyZoom(); }
+  function zoomOut() { state.zoom = Math.max(0.25, Math.round((state.zoom - 0.1) * 100) / 100); applyZoom(); }
   function zoomReset() { state.zoom = 1; applyZoom(); resetPan(); }
+  function zoomFit() {
+    if (artboard.size === 'free') { setStatus('请先选择固定画板尺寸'); return; }
+    var dimensions = artboardPresets[artboard.size] || [artboard.width, artboard.height];
+    var canvas = $('canvas');
+    var fit = Math.min(canvas.clientWidth / dimensions[0], canvas.clientHeight / dimensions[1]);
+    if (!Number.isFinite(fit) || fit <= 0) { setStatus('画布尚未准备好'); return; }
+    state.zoom = Math.min(4, Math.max(0.25, fit));
+    applyZoom(); resetPan();
+    if (fit < 0.25) setStatus('已缩小至 25%，画板仍大于可视区，可通过平移查看');
+  }
+  $('artboard-size').addEventListener('change', function () {
+    artboard = { size: this.value, width: artboard.width, height: artboard.height };
+    updateArtboardControls(); persistArtboard(); applyZoom();
+  });
+  ['artboard-width', 'artboard-height'].forEach(function (id) {
+    $(id).addEventListener('change', function () {
+      var width = Number($('artboard-width').value), height = Number($('artboard-height').value);
+      if (!validArtboardDimension(width) || !validArtboardDimension(height)) {
+        setStatus('画板宽高请输入 1 至 16384 的整数'); updateArtboardControls(); return;
+      }
+      artboard = { size: 'custom', width: width, height: height };
+      updateArtboardControls(); persistArtboard(); applyZoom();
+    });
+  });
+  wv.addEventListener('dom-ready', applyZoom);
   $('btn-zoom-in').addEventListener('click', zoomIn);
   $('btn-zoom-out').addEventListener('click', zoomOut);
   $('btn-zoom-reset').addEventListener('click', zoomReset);
+  $('btn-zoom-fit').addEventListener('click', zoomFit);
+  // 平移覆盖层和画板外的滚轮由宿主接收，原型内的滚轮仍由注入层转发。
+  $('canvas').addEventListener('wheel', function (e) {
+    if (!e.ctrlKey || !e.deltaY) return;
+    e.preventDefault();
+    if (e.deltaY < 0) zoomIn(); else zoomOut();
+  }, { passive: false });
 
   // ---------- 鼠标模式：编辑 / 平移 / 交互（按钮切换） ----------
   // 交互模式是"真机预览"：inject.js 完全不拦截事件，原型自己的按钮、表单、脚本照常运行。
@@ -1511,18 +1618,28 @@
   if ($('btn-toggle-library')) $('btn-toggle-library').addEventListener('click', toggleLibrary);
 
   // ---------- 保存 ----------
+  // 检查补丁时仅允许访问当前授权的预览主页面。
+  function isCurrentGuestForSave(session) {
+    if (navigationAway || !previewLoaded || !session || activeGuestSession !== session || expectedGuestSession !== session) return false;
+    try { return isCurrentPreviewUrl(typeof wv.getURL === 'function' ? wv.getURL() : wv.src); }
+    catch (e) { return false; }
+  }
   async function confirmPatchTargets(snapshot, sourcePath, sourceRevision) {
     if (typeof api.confirmPatchIssues !== 'function') return true;
     if (!wv.executeJavaScript) throw new Error('预览尚未就绪，无法检查修改目标');
+    var guarded = typeof api.registerPreviewSession === 'function', session = activeGuestSession;
+    if (guarded && !isCurrentGuestForSave(session)) throw new Error('请返回原预览并等待加载完成后再保存');
     var json = JSON.stringify(snapshot).replace(/</g, '\\u003c');
-    var issues = await wv.executeJavaScript('(function(){if(typeof window.__PE_INSPECT_PATCHES__!=="function")return null;return window.__PE_INSPECT_PATCHES__(' + json + ');})()');
+    var guard = guarded ? currentPreviewGuard() : 'true';
+    var issues = await wv.executeJavaScript('(function(){if(!(' + guard + ') || typeof window.__PE_INSPECT_PATCHES__!=="function")return null;return window.__PE_INSPECT_PATCHES__(' + json + ');})()');
+    if (guarded && !isCurrentGuestForSave(session)) throw new Error('预览已变化，请返回原预览后重试');
     if (!Array.isArray(issues)) throw new Error('无法检查修改目标，请等待预览加载完成后重试');
     if (issues.length) {
       setResult('部分补丁目标失效或不唯一，请检查后决定是否保存', true);
       if (!await api.confirmPatchIssues(issues)) { setStatus('已取消保存，请检查失效的元件'); return false; }
     }
     await flushPendingProperties();
-    if (state.path !== sourcePath || state.revision !== sourceRevision || JSON.stringify(state.patches) !== JSON.stringify(snapshot)) {
+    if ((guarded && !isCurrentGuestForSave(session)) || state.path !== sourcePath || state.revision !== sourceRevision || JSON.stringify(state.patches) !== JSON.stringify(snapshot)) {
       setStatus('检查期间原型发生变化，请重新保存'); return false;
     }
     return true;
@@ -1547,6 +1664,7 @@
         activeRecovery(state.path);
         refreshPages();
         persistGuides();
+        persistArtboard();
         if (layersPanel) layersPanel.transfer(r.path);
         state.revision = r.revision || '';
         state.savedPatches = JSON.stringify(snapshot);
@@ -1604,6 +1722,7 @@
         activeRecovery(state.path);
         refreshPages();
         persistGuides();
+        persistArtboard();
         if (layersPanel) layersPanel.transfer(sa.path);
         state.revision = sa.revision || '';
         state.savedPatches = JSON.stringify(snapshot);

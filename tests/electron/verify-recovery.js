@@ -16,7 +16,7 @@ function spawn(stage) {
   const env = Object.assign({}, process.env, { PE_RECOVERY_DIR: dir, PE_RECOVERY_STAGE: stage });
   Object.keys(env).forEach(function (key) { if (key.toUpperCase() === 'ELECTRON_RUN_AS_NODE') delete env[key]; });
   // 独立 userData 参数也会传给 Electron 子进程，便于清理属于本次测试的孤儿。
-  const args = ['--no-sandbox', '--user-data-dir=' + dir, path.join(root, 'tests/fixtures/recovery-child.js')];
+  const args = (env.PE_UNSAFE_NO_SANDBOX === '1' ? ['--no-sandbox'] : []).concat(['--user-data-dir=' + dir, path.join(root, 'tests/fixtures/recovery-child.js')]);
   const child = cp.spawn(process.execPath, args, { env: env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', function (data) { output += data; });

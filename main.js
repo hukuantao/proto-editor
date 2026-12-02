@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron')
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const childProcess = require('child_process');
 // 快捷键规则的唯一实现：菜单、设置窗口、校验共用，避免两边判断不一致。
 const PE_SHORTCUTS = require('./src/shortcuts.js');
@@ -87,9 +87,39 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       webviewTag: true
     }
   });
+  // 原型页面不可信，guest 只允许使用编辑器自己的沙箱预加载脚本。
+  if (mainWindow.webContents && mainWindow.webContents.on) {
+    // 宿主始终显示本地编辑界面，原型跳转仍由 guest 自行处理。
+    mainWindow.webContents.on('will-navigate', function (event, destination) {
+      try {
+        var actual = new URL(destination), expected = new URL(pathToFileURL(path.join(__dirname, 'src', 'index.html')).href);
+        if (actual.protocol === expected.protocol && actual.host === expected.host && actual.pathname === expected.pathname && !actual.search) return;
+      } catch (e) { /* 无效地址不能作为宿主页面。 */ }
+      event.preventDefault();
+    });
+    mainWindow.webContents.on('will-attach-webview', function (event, preferences, params) {
+      var expected = path.join(__dirname, 'src', 'inject.js');
+      function allowedPreload(value) {
+        if (!value) return true;
+        try {
+          var actual = /^file:/i.test(value) ? fileURLToPath(value) : value;
+          return previewPathKey(actual) === previewPathKey(expected);
+        } catch (e) { return false; }
+      }
+      if (!allowedPreload(params.preload) || !allowedPreload(preferences.preload) || (params.allowpopups !== undefined && params.allowpopups !== false && params.allowpopups !== 'false')) {
+        event.preventDefault(); return;
+      }
+      preferences.preload = expected;
+      preferences.contextIsolation = true; preferences.nodeIntegration = false; preferences.sandbox = true;
+      preferences.webSecurity = true; preferences.allowRunningInsecureContent = false;
+      preferences.nodeIntegrationInSubFrames = false; preferences.nodeIntegrationInWorker = false;
+      preferences.webviewTag = false; preferences.experimentalFeatures = false;
+    });
+  }
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
   closingConfirmed = false;
   rendererDirty = false;
@@ -419,7 +449,7 @@ ipcMain.handle('get-runtime', async () => {
   const injectFile = path.join(__dirname, 'src', 'inject.js');
   return {
     // webview 的 preload 属性必须是 file: 协议的 URL。
-    injectUrl: 'file:///' + injectFile.replace(/\\/g, '/'),
+    injectUrl: pathToFileURL(injectFile).href,
     source: fs.readFileSync(path.join(__dirname, 'src', 'runtime.js'), 'utf8') + '\n' +
       fs.readFileSync(path.join(__dirname, 'src', 'widget-runtime.js'), 'utf8')
   };
@@ -830,7 +860,10 @@ ipcMain.handle('register-preview-session', async (event, payload) => {
 });
 ipcMain.handle('verify-preview-session', async (event, session) => {
   if (!event || !event.sender || !mainWindow || !mainWindow.webContents ||
-      event.sender.hostWebContents !== mainWindow.webContents || !event.senderFrame ||
+      event.sender.hostWebContents !== mainWindow.webContents || !event.senderFrame || !event.sender.mainFrame ||
+      !(event.senderFrame === event.sender.mainFrame ||
+        (Number.isInteger(event.senderFrame.processId) && Number.isInteger(event.senderFrame.routingId) &&
+         event.senderFrame.processId === event.sender.mainFrame.processId && event.senderFrame.routingId === event.sender.mainFrame.routingId)) ||
       typeof session !== 'string' || !previewSessions.has(session)) return { ok: false };
   try {
     const actual = new URL(event.senderFrame.url), expected = new URL(previewSessions.get(session));

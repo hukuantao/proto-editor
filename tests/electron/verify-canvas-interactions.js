@@ -147,6 +147,8 @@ app.whenReady().then(async function () {
     const position = await win.webContents.executeJavaScript(`(function(){var s=document.querySelector('.stage');return {x:parseFloat(s.style.left)||0,y:parseFloat(s.style.top)||0};})()`);
     return Math.abs(position.x - stageBefore.x - 45) < 3 && Math.abs(position.y - stageBefore.y - 25) < 3;
   });
+  // 等待已移动的 webview 完成一帧合成，再按用户看到的位置发送真实鼠标事件。
+  await win.webContents.executeJavaScript('new Promise(function (resolve) { requestAnimationFrame(resolve); })');
   await click(await targetPoint('#title'));
   await waitFor('松开空格后继续编辑', () => selected('#title'));
   // 鼠标中键平移也应在松开后退出临时模式。

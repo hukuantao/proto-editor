@@ -34,6 +34,15 @@ try {
   assert.ifError(passing.error);
   assert.strictEqual(passing.status, 0, passing.stdout + passing.stderr);
   assert.match(passing.stdout, /通过 2 项，失败 0 项/);
+  // 真实 Electron 默认保持沙箱；仅显式选择诊断模式才追加不安全参数。
+  var electronStub = path.join(testRoot, 'node_modules', 'electron');
+  fs.mkdirSync(electronStub, { recursive: true });
+  fs.writeFileSync(path.join(electronStub, 'index.js'), 'module.exports = process.execPath;');
+  fs.writeFileSync(path.join(testDir, 'electron', 'verify.js'), 'console.log("默认沙箱入口");');
+  var liveEnv = Object.assign({}, process.env); delete liveEnv.PE_UNSAFE_NO_SANDBOX;
+  var live = spawnSync(process.execPath, [runner, 'live'], { cwd: testDir, encoding: 'utf8', env: liveEnv });
+  assert.strictEqual(live.status, 0, '默认运行入口不能传入 --no-sandbox：' + live.stderr);
+  assert.match(live.stdout, /默认沙箱入口/);
   console.log('测试入口的分类、顺序、汇总和退出码验证通过');
 } finally {
   fs.rmSync(testRoot, { recursive: true, force: true });

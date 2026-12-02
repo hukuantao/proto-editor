@@ -4,8 +4,9 @@
   "description": "高保真 HTML 原型可视化编辑器",
   "main": "main.js",
   "scripts": {
-    "start": "electron .",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "postinstall": "install-electron",
+    "start": "node scripts/start-electron.js",
+    "dist:win": "node scripts/build-win.js",
     "test": "node tests/run-all.js",
     "test:live": "node tests/run-all.js live",
     "verify:shortcuts": "node tests/verify-shortcuts.js",
@@ -31,8 +32,8 @@
     }
   },
   "devDependencies": {
-    "electron": "^30.5.1",
-    "electron-builder": "26.0.12",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.1",
     "jsdom": "^31.0.1"
   }
 }

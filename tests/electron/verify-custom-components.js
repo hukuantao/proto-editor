@@ -31,7 +31,8 @@ if (!phase) {
     const env = Object.assign({}, process.env);
     Object.keys(env).forEach(function (key) { if (key.toUpperCase() === 'ELECTRON_RUN_AS_NODE') delete env[key]; });
     ['save', 'restart'].forEach(function (name) {
-      const result = childProcess.spawnSync(process.execPath, ['--no-sandbox', __filename, '--component-phase', name, directory], { env: env, encoding: 'utf8', timeout: 50000 });
+      const args = env.PE_UNSAFE_NO_SANDBOX === '1' ? ['--no-sandbox'] : [];
+      const result = childProcess.spawnSync(process.execPath, args.concat([__filename, '--component-phase', name, directory]), { env: env, encoding: 'utf8', timeout: 50000 });
       if (result.stdout) process.stdout.write(result.stdout);
       if (result.stderr) process.stderr.write(result.stderr);
       if (result.error || result.status !== 0) throw result.error || new Error(name + ' 阶段失败，退出码 ' + result.status);
@@ -79,6 +80,17 @@ if (!phase) {
       assert.doesNotMatch(stored()[1].html, /\bdata-pe-[\w-]+\s*=|\bpe-selected\b/);
     } else if (phase === 'restart') {
       await waitFor('重启后组件出现', () => win.webContents.executeJavaScript('document.querySelectorAll("[data-custom-id]").length === 2'));
+      const layout = await win.webContents.executeJavaScript(`(function(){
+        var library=document.querySelector('.library'), old=library.style.width;
+        library.style.width='144px';
+        var card=document.querySelector('[data-custom-id]'), grid=card.parentElement;
+        var buttons=Array.from(card.querySelectorAll('[data-custom-action]'));
+        var result={card:card.getBoundingClientRect().width, grid:grid.getBoundingClientRect().width,
+          buttons:buttons.map(function(b){var r=b.getBoundingClientRect(), range=document.createRange(); range.selectNodeContents(b); return {width:r.width,scroll:b.scrollWidth,lines:range.getClientRects().length};})};
+        library.style.width=old; return result;
+      })()`);
+      assert(layout.card >= layout.grid - 1, '窄侧栏中的自定义组件应占满一行');
+      assert(layout.buttons.every(button => button.width >= button.scroll && button.lines === 1), '操作按钮文字应完整横向显示');
       await win.webContents.executeJavaScript(`var search=document.querySelector('#component-search'); search.value='业务分类'; search.dispatchEvent(new Event('input',{bubbles:true}));`);
       assert.equal(await win.webContents.executeJavaScript('document.querySelectorAll("[data-custom-id]").length'), 1, '分类可搜索');
       assert.match(await win.webContents.executeJavaScript('document.querySelector("[data-custom-id] .component").title'), /样式来自当前原型/);

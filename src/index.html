@@ -68,10 +68,28 @@
         <button id="btn-mode-pan" type="button" class="mode" aria-pressed="false" title="平移模式：拖拽移动画布（Ctrl+E 切换）">平移</button>
         <button id="btn-mode-interact" type="button" class="mode" aria-pressed="false" title="交互模式：原型按钮可正常点击（Ctrl+I 切换）">交互</button>
       </div>
+      <div class="artboard-controls" role="group" aria-label="画板尺寸">
+        <label for="artboard-size">画板</label>
+        <select id="artboard-size" aria-label="画板尺寸">
+          <option value="free">适应窗口（自由尺寸）</option>
+          <option value="1920x1080">1920 × 1080</option>
+          <option value="1440x900">1440 × 900</option>
+          <option value="1366x768">1366 × 768</option>
+          <option value="768x1024">768 × 1024（平板）</option>
+          <option value="375x812">375 × 812（手机）</option>
+          <option value="custom">自定义</option>
+        </select>
+        <label id="artboard-custom" hidden>
+          <input id="artboard-width" type="number" min="1" max="16384" step="1" value="1920" aria-label="画板宽度">
+          ×
+          <input id="artboard-height" type="number" min="1" max="16384" step="1" value="1080" aria-label="画板高度">
+        </label>
+      </div>
       <div class="zoom-controls" role="group" aria-label="画布缩放">
         <button id="btn-zoom-out" type="button" aria-label="缩小画布">−</button>
         <button id="btn-zoom-reset" type="button" aria-label="重置画布缩放">100%</button>
         <button id="btn-zoom-in" type="button" aria-label="放大画布">＋</button>
+        <button id="btn-zoom-fit" type="button" title="将固定画板完整放入可视区">适应窗口</button>
       </div>
       <div class="guide-toolbar" role="group" aria-label="辅助线与吸附">
         <button id="guide-visibility-toggle" type="button" class="icon-btn" aria-label="切换辅助线" aria-pressed="true" title="隐藏辅助线">▤</button>

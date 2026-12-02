@@ -34,7 +34,8 @@ if (live) {
 var failed = 0;
 files.forEach(function (file) {
   console.log('\n运行 ' + file);
-  var args = live ? ['--no-sandbox'] : [];
+  // 仅显式选择诊断模式时关闭沙箱，正常测试保持隔离。
+  var args = live && env.PE_UNSAFE_NO_SANDBOX === '1' ? ['--no-sandbox'] : [];
   // 每个脚本在独立进程运行，并保留旧脚本读取 src/ 时使用的项目根目录。
   var result = spawnSync(executable, args.concat(path.join(testDir, file)), {
     cwd: path.resolve(__dirname, '..'),
