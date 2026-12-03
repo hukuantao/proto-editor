@@ -855,6 +855,7 @@
 
   var documentOperation = 0;
   async function doOpen(recentPath, sibling) {
+    if (!(await aiGuard('打开原型'))) return;
     var operation = ++documentOperation, discardedCurrent = false;
     // 任何一步失败都要在状态栏可见，避免再次出现“点了没反应”的观感。
     setStatus('正在打开原型…');
@@ -952,6 +953,7 @@
 
   var refreshInProgress = false;
   async function doRefresh() {
+    if (!(await aiGuard('刷新'))) return;
     if (refreshInProgress) return;
     if (!state.path) { setStatus('请先打开一个原型文件'); return; }
     refreshInProgress = true;
@@ -1044,7 +1046,7 @@
         wv.style.pointerEvents = '';
       } else if (activeGuestSession !== guestSession) return;
     }
-    if (ch === 'pe-history-result' || ch === 'pe-history-state' || ch === 'pe-component-captured') {
+    if (ch === 'pe-history-result' || ch === 'pe-history-state' || ch === 'pe-component-captured' || ch === 'pe-ai-result') {
       var pending = d && historyRequests[d.request];
       if (pending && pending.channel === ch && pending.session === activeGuestSession) pending.resolve(d);
       return;
@@ -1085,6 +1087,8 @@
       refreshCounts();
       syncRuntimePatches();
       if (liveRequest && livePending[liveRequest + ':resolve']) livePending[liveRequest + ':resolve'](true);
+      // 画布或属性面板直接编辑时撤回 AI 预览（编辑已入栈，回退失败时重载也会保留它）。
+      if (aiPanel) aiPanel.externalEdit();
     } else if (ch === 'pe-live-failed') {
       if (livePending[d + ':resolve']) livePending[d + ':resolve'](false);
     } else if (ch === 'pe-clipboard') {
@@ -1112,6 +1116,7 @@
       if (contextMenu) contextMenu.hide();
     } else if (ch === 'pe-select') {
       showSelection(d);
+      if (aiPanel) aiPanel.setSelection(state.selected);
     } else if (ch === 'pe-ancestors' && state.selected && d && d.selector === state.selected.selector) {
       state.selected.ancestors = d.ancestors;
       renderBreadcrumb(state.selected);
@@ -1392,6 +1397,25 @@
     refreshCounts();
     return true;
   }
+  // ---------- AI 助手：提交与放弃预览 ----------
+  // 预览已在 guest 中记入 historyRecords[batch.id]，提交后 Ctrl+Z 可就地撤销。
+  function commitAiBatch(batch) {
+    state.undo.push(JSON.parse(JSON.stringify(state.patches)));
+    undoHistoryIds.push([batch.id]);
+    state.patches.push(batch);
+    lastLiveGroup = null;
+    state.redo = []; redoHistoryIds = [];
+    refreshCounts();
+    syncRuntimePatches();
+  }
+  async function discardAiPreview(previewId) {
+    var result = await historyRequest({ cmd: 'history-apply', direction: 'undo', ids: [previewId] }, 'pe-history-result');
+    if (result && result.ok) return true;
+    var view = await historyRequest({ cmd: 'history-capture' }, 'pe-history-state');
+    loadPreview({ state: view ? view.state : lastGuestView, message: '已重载预览以撤回 AI 修改' });
+    return true;
+  }
+  function aiGuard(label) { return aiPanel ? aiPanel.guard(label) : Promise.resolve(true); }
   async function applyHistory(direction) {
     if (historyBusy) return;
     historyBusy = true;
@@ -1451,8 +1475,8 @@
     }).catch(function (e) { setStatus((e && e.message) || String(e)); });
     return historyQueue;
   }
-  function doUndo() { return queueHistory('undo'); }
-  function doRedo() { return queueHistory('redo'); }
+  function doUndo() { return aiGuard('撤销').then(function (ok) { return ok ? queueHistory('undo') : undefined; }); }
+  function doRedo() { return aiGuard('重做').then(function (ok) { return ok ? queueHistory('redo') : undefined; }); }
   $('btn-undo').addEventListener('click', doUndo);
   $('btn-redo').addEventListener('click', doRedo);
 
@@ -1645,6 +1669,7 @@
     return true;
   }
   async function doSave() {
+    if (!(await aiGuard('保存'))) return false; // 调用方把返回值当作「是否保存成功」，取消时与失败路径一致。
     if (!state.path) return false;
     setStatus('正在保存…');
     try {
@@ -1705,6 +1730,7 @@
     }
   }
   async function doSaveAs() {
+    if (!(await aiGuard('另存为'))) return false;
     if (!state.path) { setStatus('请先打开一个原型文件'); return false; }
     setStatus('请选择另存位置…');
     try {
@@ -1741,6 +1767,7 @@
   }
   // 导出使用当前补丁快照，不改变编辑中的原型。
   async function doExportStatic() {
+    if (!(await aiGuard('导出静态 HTML'))) return;
     if (!state.path) { setStatus('请先打开一个原型文件'); return; }
     try {
       await flushPendingProperties();
@@ -1757,6 +1784,7 @@
   }
   // 还原成功后重置保存基线；确认期间的新修改仍留在会话中。
   async function doRestoreOriginal() {
+    if (!(await aiGuard('还原原文件'))) return;
     if (!state.path || historyBusy) { if (!state.path) setStatus('请先打开一个原型文件'); return; }
     historyBusy = true;
     try {
@@ -1785,6 +1813,7 @@
 
   // 主进程关闭窗口询问“保存”时调用；Promise resolve(true) 才真正关闭。
   window.__peSaveForClose = async function () {
+    if (!(await aiGuard('关闭窗口'))) return false;
     var saved = !state.path ? await doSaveAs() : await doSave();
     // 保存期间产生的新修改仍需保留，不能直接关闭窗口。
     if (saved && isDirty()) { setStatus('保存期间产生了新的修改，请再次保存'); return false; }
@@ -2163,6 +2192,24 @@
     var fn = actions[name];
     if (typeof fn === 'function') fn();
   }
+  // ---------- AI 助手 ----------
+  var aiPanel = null;
+  if (window.PEAiPanel && window.PEAiProtocol && api.ai && $('inspector-ai')) {
+    aiPanel = window.PEAiPanel.create({
+      document: document, mount: $('inspector-ai'), quickMount: $('ai-quick'), protocol: window.PEAiProtocol, api: api.ai,
+      host: {
+        getDocumentKey: function () { return (state.path || '') + '|' + (activeGuestSession || ''); },
+        requestContext: function (sel) { return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors }, 'pe-ai-result'); },
+        preview: function (patches, previewId) { return historyRequest({ cmd: 'ai-preview', patches: patches, previewId: previewId }, 'pe-ai-result'); },
+        discard: discardAiPreview,
+        commit: commitAiBatch,
+        status: setStatus,
+        showTab: function () { $('inspector-tab-ai').click(); }
+      }
+    });
+    api.ai.onEvent(function (event) { aiPanel.handleEvent(event); });
+  }
+
   // 主进程菜单点击后通过 IPC 转发动作名（菜单在 main.js 里是简体中文）。
   if (api.onMenuAction) api.onMenuAction(runAction);
 

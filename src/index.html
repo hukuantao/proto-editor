@@ -115,12 +115,14 @@
         <button id="btn-open-canvas" type="button" class="primary"><span class="tool-symbol folder-symbol" aria-hidden="true"></span>打开原型</button>
       </div>
     </div>
+    <div id="ai-quick" class="ai-quick" hidden></div>
   </section>
   <aside class="inspector">
     <h3>属性面板</h3>
     <div class="inspector-tabs" role="tablist" aria-label="属性类别">
       <button id="inspector-tab-design" type="button" role="tab" aria-controls="inspector-design" aria-selected="true">设计</button>
       <button id="inspector-tab-interaction" type="button" role="tab" aria-controls="inspector-interaction" aria-selected="false">交互</button>
+      <button id="inspector-tab-ai" type="button" role="tab" aria-controls="inspector-ai" aria-selected="false">AI</button>
     </div>
     <div id="no-selection" class="empty inspector-empty"><span class="empty-selection-icon" aria-hidden="true"></span><strong>未选中元件</strong><span>在画布或图层中选择元件，查看可编辑属性。</span></div>
     <div id="selection-props" hidden>
@@ -250,6 +252,7 @@
         </div>
       </div>
     </div>
+    <div id="inspector-ai" role="tabpanel" aria-labelledby="inspector-tab-ai" hidden></div>
   </aside>
 </main>
 <footer class="statusbar">
@@ -304,6 +307,8 @@
 <script src="panel-controls.js"></script>
 <script src="change-history.js"></script>
 <script src="numeric-controls.js"></script>
+<script src="ai-protocol.js"></script>
+<script src="ai-panel.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

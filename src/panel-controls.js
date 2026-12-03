@@ -7,7 +7,7 @@
   function init(options) {
     var doc = options.document, win = doc.defaultView;
     // 页签共享键盘操作，支持左栏的三个面板。
-    function tabs(buttons, panels) {
+    function tabs(buttons, panels, onShow) {
       if (buttons.some(function (button) { return !button; }) || panels.some(function (panel) { return !panel; })) return null;
       function show(index) {
         panels.forEach(function (panel, i) { panel.hidden = i !== index; });
@@ -15,6 +15,7 @@
           button.setAttribute('aria-selected', String(i === index));
           button.tabIndex = i === index ? 0 : -1;
         });
+        if (onShow) onShow(index);
       }
       buttons.forEach(function (button, index) {
         button.addEventListener('click', function () { show(index); });
@@ -29,7 +30,16 @@
       show(0);
       return show;
     }
-    tabs([doc.getElementById('inspector-tab-design'), doc.getElementById('inspector-tab-interaction')], [doc.getElementById('inspector-design'), doc.getElementById('inspector-interaction')]);
+    var inspectorButtons = [doc.getElementById('inspector-tab-design'), doc.getElementById('inspector-tab-interaction')];
+    var inspectorPanels = [doc.getElementById('inspector-design'), doc.getElementById('inspector-interaction')];
+    if (doc.getElementById('inspector-tab-ai') && doc.getElementById('inspector-ai')) {
+      inspectorButtons.push(doc.getElementById('inspector-tab-ai')); inspectorPanels.push(doc.getElementById('inspector-ai'));
+    }
+    // AI 页签不依赖选中元件，切到 AI 时隐藏「未选中」提示与元件属性区。
+    tabs(inspectorButtons, inspectorPanels, function (index) {
+      var inspector = doc.querySelector('.inspector');
+      if (inspector) inspector.classList.toggle('ai-active', !!inspectorButtons[index] && inspectorButtons[index].id === 'inspector-tab-ai');
+    });
     var sidebarButtons = [doc.getElementById('sidebar-tab-components'), doc.getElementById('sidebar-tab-layers')];
     var sidebarPanels = [doc.getElementById('sidebar-components'), doc.getElementById('layers-panel')];
     if (doc.getElementById('sidebar-tab-history') && doc.getElementById('change-history')) {
