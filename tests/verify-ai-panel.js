@@ -1,0 +1,124 @@
+'use strict';
+/* AI 页签状态机：发送、预览、应用、放弃、自动放弃、重试与错误提示。 */
+const assert = require('assert');
+const { JSDOM } = require('jsdom');
+const protocol = require('../src/ai-protocol');
+const AiPanel = require('../src/ai-panel');
+const dom = new JSDOM('<div id="ai"></div><div id="quick" hidden></div>');
+const doc = dom.window.document;
+const tick = () => new Promise(r => setTimeout(r, 0));
+const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [] };
+let pendingChoice = 'cancel', runCount = 0;
+const api = {
+  detect: async () => ({ agents: [{ id: 'claude', label: 'Claude Code', available: true, version: '2.1.330' }, { id: 'codex', label: 'Codex', available: false, reason: '未安装' }] }),
+  getSettings: async () => ({ defaultAgent: 'codex', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false }),
+  saveSettings: async s => { calls.saved.push(s); return { ok: true, settings: s }; },
+  confirmPrivacy: async () => true,
+  confirmPending: async () => pendingChoice,
+  run: async payload => { calls.run.push(payload); return { ok: true, requestId: 'req-' + (++runCount) }; },
+  cancel: async id => { calls.cancel.push(id); return { ok: true }; }
+};
+const host = {
+  getDocumentKey: () => 'doc-1',
+  requestContext: async () => ({ ok: true, refs: { r1: '#btn', r2: '#tip' }, context: { selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>' }] } }),
+  preview: async (patches, id) => { calls.preview.push({ patches, id }); return { ok: true, undoable: true, results: patches.map((p, index) => ({ index, ok: true, reason: '' })) }; },
+  discard: async id => { calls.discard.push(id); return true; },
+  commit: batch => calls.commit.push(batch),
+  status: text => calls.status.push(text),
+  showTab: () => {}
+};
+const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property: 'border-radius', value }], name: null, groups: null });
+(async function () {
+  const panel = AiPanel.create({ document: doc, mount: doc.getElementById('ai'), quickMount: doc.getElementById('quick'), protocol, api, host });
+  await panel.ready;
+  const agent = doc.getElementById('ai-agent');
+  assert.strictEqual(agent.value, 'claude', '默认 agent 不可用时选第一个可用的');
+  assert.strictEqual(agent.querySelector('option[value=codex]').disabled, true);
+
+  assert.strictEqual(await panel.send('改成圆角'), false);
+  assert.strictEqual(calls.status.at(-1), '请先在画布中选择元件');
+  panel.setSelection({ selector: '#btn', hint: '提交按钮' });
+  assert.match(doc.getElementById('ai-target').textContent, /提交按钮/);
+
+  assert.strictEqual(await panel.send('改成圆角'), true);
+  assert.strictEqual(calls.run.length, 1);
+  assert.deepStrictEqual([calls.run[0].agent, calls.run[0].mode], ['claude', 'edit']);
+  assert.match(calls.run[0].prompt, /改成圆角/); assert.match(calls.run[0].prompt, /data-ref=\\"r1\\"/);
+  assert.strictEqual(panel.phase(), 'running');
+  assert.strictEqual(doc.getElementById('ai-progress').hidden, false);
+  assert.strictEqual(doc.getElementById('ai-send').disabled, true);
+  panel.handleEvent({ requestId: 'other', type: 'result', data: {} });
+  assert.strictEqual(panel.phase(), 'running', '忽略其他请求的事件');
+
+  panel.handleEvent({ requestId: 'req-1', type: 'result', data: { message: '已改为圆角', patches: [style('r1', '12px'), style('r9', '1px'), style('r2', '4px')] } });
+  await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'pending');
+  assert.strictEqual(calls.preview.length, 1);
+  assert.deepStrictEqual(calls.preview[0].patches.map(p => p.selector), ['#btn', '#tip'], 'ref 无效的补丁不预览');
+  const rows = doc.querySelectorAll('#ai-pending li');
+  assert.strictEqual(rows.length, 3);
+  assert.ok(rows[1].classList.contains('is-failed')); assert.match(rows[1].textContent, /找不到元件编号 r9/);
+  assert.match(doc.getElementById('ai-log').textContent, /已改为圆角/);
+
+  // 取消勾选后先放弃旧预览，再按剩余勾选项重新预览。
+  rows[2].querySelector('input').click(); await tick(); await tick();
+  assert.deepStrictEqual(calls.discard, [calls.preview[0].id]);
+  assert.deepStrictEqual(calls.preview[1].patches.map(p => p.selector), ['#btn']);
+
+  assert.strictEqual(panel.hasPending(), true);
+  pendingChoice = 'cancel'; assert.strictEqual(await panel.guard('保存'), false);
+  pendingChoice = 'apply'; assert.strictEqual(await panel.guard('保存'), true);
+  assert.strictEqual(calls.commit.length, 1);
+  assert.deepStrictEqual([calls.commit[0].id, calls.commit[0].type, calls.commit[0].patches.length], [calls.preview[1].id, 'batch', 1]);
+  assert.match(calls.commit[0].hint, /^AI：已改为圆角/);
+  assert.strictEqual(panel.phase(), 'idle'); assert.strictEqual(await panel.guard('保存'), true, '无预览时直接放行');
+
+  // 多轮：上一轮写入历史；无效输出自动重试一次，第二次失败显示原始回复。
+  await panel.send('再加阴影');
+  assert.match(calls.run[1].prompt, /用户：改成圆角/);
+  panel.handleEvent({ requestId: 'req-2', type: 'result', data: 'not json' }); await tick(); await tick();
+  assert.strictEqual(calls.run.length, 3); assert.match(calls.run[2].prompt, /上一次输出无效/);
+  panel.handleEvent({ requestId: 'req-3', type: 'result', data: 'still bad' }); await tick();
+  assert.strictEqual(panel.phase(), 'idle'); assert.match(doc.getElementById('ai-log').textContent, /原始回复：still bad/);
+
+  // 画布被编辑时自动放弃预览，可重新预览。
+  await panel.send('改回直角');
+  panel.handleEvent({ requestId: 'req-4', type: 'result', data: { message: '已改为直角', patches: [style('r1', '0')] } }); await tick(); await tick();
+  const discards = calls.discard.length;
+  await panel.externalEdit();
+  assert.strictEqual(calls.discard.length, discards + 1);
+  assert.strictEqual(panel.phase(), 'stale'); assert.strictEqual(panel.hasPending(), false);
+  assert.strictEqual(doc.getElementById('ai-repreview').hidden, false);
+  doc.getElementById('ai-repreview').click(); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'pending');
+  doc.getElementById('ai-discard').click(); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'idle');
+
+  // 取消与未登录提示。
+  await panel.send('试试');
+  doc.getElementById('ai-cancel').click(); await tick();
+  assert.deepStrictEqual(calls.cancel, ['req-5']);
+  panel.handleEvent({ requestId: 'req-5', type: 'error', code: 'cancelled', message: '已取消' });
+  assert.strictEqual(panel.phase(), 'idle');
+  await panel.send('再试');
+  panel.handleEvent({ requestId: 'req-6', type: 'error', code: 'auth', message: 'Not logged in' });
+  assert.match(doc.getElementById('ai-log').textContent, /终端运行 claude[\s\S]*\/login/);
+
+  // Ctrl+K 浮层：Enter 发送，Esc 关闭。
+  panel.openQuick();
+  const quick = doc.getElementById('ai-quick-input');
+  assert.strictEqual(doc.getElementById('quick').hidden, false);
+  quick.value = '文字加粗';
+  quick.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick(); await tick();
+  assert.strictEqual(doc.getElementById('quick').hidden, true);
+  assert.match(calls.run.at(-1).prompt, /文字加粗/);
+
+  // 设置：保存超时与默认 agent。
+  panel.openSettings();
+  doc.getElementById('ai-timeout').value = '300';
+  doc.getElementById('ai-settings-save').click(); await tick();
+  assert.deepStrictEqual(calls.saved.at(-1), { defaultAgent: 'claude', timeoutMs: 300000 });
+  // 关闭 jsdom 窗口以清除请求计时器，避免测试进程无法退出
+  dom.window.close();
+  console.log('AI 页签状态机检查通过');
+})().catch(error => { console.error(error); process.exitCode = 1; });
