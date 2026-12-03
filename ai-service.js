@@ -26,7 +26,8 @@ module.exports = function (ipcMain, options) {
   }
   function isFile(file) { try { return fs.statSync(file).isFile(); } catch (e) { return false; } }
   function resolveAgent(id) {
-    if (baseEnv.PE_AI_AGENT_OVERRIDE) {
+    // 测试覆盖只在显式开启（未打包的开发环境）时读取；生产包忽略，避免环境变量替换 agent 可执行文件。
+    if (options.allowAgentOverride && baseEnv.PE_AI_AGENT_OVERRIDE) {
       try {
         const value = JSON.parse(baseEnv.PE_AI_AGENT_OVERRIDE);
         if (value && typeof value.command === 'string') return { command: value.command, args: Array.isArray(value.args) ? value.args.map(String) : [] };
@@ -204,7 +205,8 @@ module.exports = function (ipcMain, options) {
   ipcMain.handle('ai-save-settings', async function (event, partial) {
     if (!trusted(event)) return { ok: false, error: '拒绝访问' };
     const allowed = {};
-    ['defaultAgent', 'timeoutMs', 'wholePageTimeoutMs', 'privacyAcknowledged'].forEach(function (key) {
+    // 隐私同意只能经 ai-confirm-privacy 的确认对话框写入，渲染层不能直接设置。
+    ['defaultAgent', 'timeoutMs', 'wholePageTimeoutMs'].forEach(function (key) {
       if (partial && Object.prototype.hasOwnProperty.call(partial, key)) allowed[key] = partial[key];
     });
     return saveSettings(allowed);

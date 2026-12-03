@@ -10,6 +10,7 @@ function makeService(extra) {
   const service = require('../ai-service')(ipc, Object.assign({
     app: { getPath: () => dir }, log: m => logs.push(m), getWindow: () => win,
     isTrustedSender: event => event === 'trusted',
+    allowAgentOverride: true,
     env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1', PE_AI_AGENT_OVERRIDE: JSON.stringify({ command: process.execPath, args: [fake] }) }),
     dialog: { showMessageBox: async () => ({ response: 1 }) }
   }, extra || {}));
@@ -85,6 +86,13 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
   assert.strictEqual(await s.handlers['ai-confirm-pending']('trusted', '保存'), 'discard', '按钮顺序：应用、放弃、取消');
   assert.strictEqual(await s.handlers['ai-confirm-privacy']('trusted'), false);
 
+  // 隐私同意不能经渲染层 IPC 直接写入；只有确认对话框选择「继续」才记录。
+  assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { privacyAcknowledged: true })).ok, true);
+  assert.strictEqual((await s.handlers['ai-get-settings']('trusted')).privacyAcknowledged, false, '渲染层不能经 ai-save-settings 绕过隐私确认');
+  const consent = makeService({ dialog: { showMessageBox: async () => ({ response: 0 }) } });
+  assert.strictEqual(await consent.handlers['ai-confirm-privacy']('trusted'), true);
+  assert.strictEqual((await consent.handlers['ai-get-settings']('trusted')).privacyAcknowledged, true, '确认「继续」后记录同意');
+
   // 没有覆盖时走解析器；解析失败报告未安装。
   const env = Object.assign({}, process.env); delete env.PE_AI_AGENT_OVERRIDE;
   const missing = makeService({ env, resolve: () => null, execFile: (cmd, args, opts, cb) => cb(new Error('nope')) });
@@ -93,6 +101,10 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
   assert.deepStrictEqual(detected.agents.map(a => [a.id, a.available]), [['claude', false], ['codex', false]]);
   const found = makeService({ env, resolve: name => ({ command: name + '.exe', args: [] }), execFile: (cmd, args, opts, cb) => cb(null, cmd === 'claude.exe' ? '2.1.330 (Claude Code)\n' : 'codex-cli 0.167.0\n') });
   assert.deepStrictEqual((await found.handlers['ai-detect']('trusted')).agents.map(a => a.version), ['2.1.330 (Claude Code)', 'codex-cli 0.167.0']);
+
+  // 生产默认不读取测试覆盖：未开启 allowAgentOverride（显式传 false）时，环境变量被忽略，只走解析器。
+  const guarded = makeService({ allowAgentOverride: false, resolve: () => null });
+  assert.strictEqual((await guarded.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'FAKE_MODE:success 不应启动' })).code, 'missing', '未开启覆盖时忽略 PE_AI_AGENT_OVERRIDE');
   s.service.cancelAll();
   console.log('AI 主进程服务运行、忙碌、取消、超时、退出、设置与探测检查通过');
 })().catch(error => { console.error(error); process.exitCode = 1; });

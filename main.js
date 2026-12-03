@@ -25,10 +25,21 @@ const recoveryService = require('./recovery-service')(ipcMain, {
   app: app, opened: openedPreviewSources, pathKey: previewPathKey, log: logLine,
   dialog: dialog, getWindow: function () { return mainWindow; }
 });
-// AI 助手：agent 只在主进程启动；只接受编辑器主窗口发来的请求。
+// AI 助手：agent 只在主进程启动；只接受编辑器主窗口主框架发来的请求。
+// 发送者必须是主窗口 webContents 且来自主框架，预览 webview 等子框架一律拒绝。
+function isEditorMainFrame(event) {
+  const contents = mainWindow && mainWindow.webContents;
+  const frame = event && event.senderFrame;
+  const mainFrame = contents && contents.mainFrame;
+  if (!contents || !event || event.sender !== contents || !frame || !mainFrame) return false;
+  return frame === mainFrame || (Number.isInteger(frame.processId) && Number.isInteger(frame.routingId) &&
+    frame.processId === mainFrame.processId && frame.routingId === mainFrame.routingId);
+}
 const aiService = require('./ai-service')(ipcMain, {
   app: app, log: logLine, dialog: dialog, getWindow: function () { return mainWindow; },
-  isTrustedSender: function (event) { return !!(mainWindow && event && event.sender === mainWindow.webContents); }
+  isTrustedSender: isEditorMainFrame,
+  // 测试覆盖 PE_AI_AGENT_OVERRIDE 只在未打包的开发环境生效。
+  allowAgentOverride: !app.isPackaged
 });
 if (app.on) app.on('will-quit', function () { aiService.cancelAll(); });
 // 退出提醒：渲染层每次补丁/保存后同步脏状态；主进程关闭窗口时据此询问。
