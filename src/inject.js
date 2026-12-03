@@ -403,6 +403,131 @@
       return false;
     }
   }
+  // ---------- AI 助手：上下文与待确认预览 ----------
+  var AI_STYLE_KEYS = ['display', 'position', 'width', 'height', 'margin', 'padding', 'gap', 'font-family', 'font-size',
+    'font-weight', 'line-height', 'color', 'background-color', 'border', 'border-radius', 'box-shadow', 'opacity'];
+  var AI_MAX_REFS = 60, AI_MAX_HTML = 8000, AI_MAX_OUTLINE = 80;
+  function aiSlice(list) { return Array.prototype.slice.call(list || []); }
+  function aiQuery(selector) {
+    try { var list = document.querySelectorAll(selector); return list.length === 1 ? list[0] : null; } catch (e) { return null; }
+  }
+  // 清洗副本：去掉脚本、编辑器 class 和 data-pe-*（data-pe-insert 保留，用于定位插入元件）。
+  function aiCleanClone(root) {
+    aiSlice(root.querySelectorAll('script, style, #pe-overlay, #pe-guides, #pe-editbox')).forEach(function (node) { node.remove(); });
+    [root].concat(aiSlice(root.querySelectorAll('*'))).forEach(function (el) {
+      aiSlice(el.classList).forEach(function (name) { if (name.indexOf('pe-') === 0) el.classList.remove(name); });
+      if (el.hasAttribute('class') && !el.getAttribute('class').trim()) el.removeAttribute('class');
+      aiSlice(el.attributes).forEach(function (attr) {
+        if (attr.name.indexOf('data-pe-') === 0 && attr.name !== 'data-pe-insert') el.removeAttribute(attr.name);
+      });
+    });
+  }
+  function aiOutline(node, depth, lines) {
+    aiSlice(node.children).forEach(function (child) {
+      if (lines.length >= AI_MAX_OUTLINE || /^(SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/.test(child.tagName) || /^pe-/.test(child.id || '')) return;
+      var cls = typeof child.className === 'string' ? child.className.split(/\s+/).filter(function (c) { return c && c.indexOf('pe-') !== 0; }).slice(0, 2).join('.') : '';
+      var own = aiSlice(child.childNodes).filter(function (n) { return n.nodeType === 3; }).map(function (n) { return n.nodeValue; })
+        .join(' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+      lines.push(new Array(depth + 1).join('  ') + child.tagName.toLowerCase() + (child.id ? '#' + child.id : '') + (cls ? '.' + cls : '') + (own ? ' 「' + own + '」' : ''));
+      if (depth < 2) aiOutline(child, depth + 1, lines);
+    });
+  }
+  function aiCssVariables() {
+    var vars = {};
+    aiSlice(document.styleSheets).forEach(function (sheet) {
+      var rules;
+      try { rules = sheet.cssRules; } catch (e) { return; }
+      aiSlice(rules).forEach(function (rule) {
+        if (!rule.style || !/(^|,)\s*:root\s*(,|$)/.test(rule.selectorText || '')) return;
+        for (var i = 0; i < rule.style.length && Object.keys(vars).length < 40; i++) {
+          var name = rule.style[i];
+          if (name.indexOf('--') === 0) vars[name] = rule.style.getPropertyValue(name).trim();
+        }
+      });
+    });
+    return vars;
+  }
+  function collectAiContext(cmd) {
+    var selectors = Array.isArray(cmd.selectors) && cmd.selectors.length ? cmd.selectors : [cmd.selector];
+    var refs = {}, count = 0, selected = [];
+    for (var i = 0; i < selectors.length; i++) {
+      var target = aiQuery(selectors[i]);
+      if (!target || !document.body.contains(target)) return { ok: false, error: '所选元件已失效，请重新选择' };
+      // 原件与副本的后代顺序一致，按位置把 ref 写到副本上，不改动原型 DOM。
+      var clone = target.cloneNode(true);
+      var originals = [target].concat(aiSlice(target.querySelectorAll('*'))), copies = [clone].concat(aiSlice(clone.querySelectorAll('*')));
+      for (var j = 0; j < originals.length && (count < AI_MAX_REFS || j === 0); j++) {
+        var ref = 'r' + (++count);
+        refs[ref] = makeSelector(originals[j]);
+        copies[j].setAttribute('data-ref', ref);
+      }
+      aiCleanClone(clone);
+      var html = clone.outerHTML;
+      if (html.length > AI_MAX_HTML) html = html.slice(0, AI_MAX_HTML) + '<!-- 已截断 -->';
+      var computed = window.getComputedStyle(target), styles = {};
+      AI_STYLE_KEYS.forEach(function (key) { styles[key] = computed.getPropertyValue(key); });
+      selected.push({ ref: clone.getAttribute('data-ref'), html: html, styles: styles,
+        ancestors: selectionAncestors(target).map(function (item) { return item.label; }) });
+    }
+    var outline = [];
+    aiOutline(document.body, 0, outline);
+    var theme = null;
+    try { theme = readPrototypeTheme(); } catch (e) { theme = null; }
+    return { ok: true, refs: refs, context: { title: document.title || '', selected: selected, outline: outline, cssVariables: aiCssVariables(), theme: theme } };
+  }
+  // 返回空字符串表示已应用；先校验再改动，失败的补丁不留下半截修改。
+  function applyAiPatch(p) {
+    var el = p && p.selector ? aiQuery(p.selector) : null;
+    if (!el || !document.body.contains(el)) return '目标元件不存在或不唯一';
+    if (typeof isLayerLocked === 'function' && isLayerLocked(el)) return '目标元件已锁定';
+    try {
+      if (p.type === 'text') { if (typeof p.value !== 'string') return '文字无效'; setDirectText(el, p.value); return ''; }
+      if (p.type === 'style') {
+        var keys = Object.keys(p.css || {});
+        if (!keys.length) return '样式为空';
+        var probe = document.createElement('div');
+        for (var i = 0; i < keys.length; i++) {
+          var value = p.css[keys[i]];
+          if (value == null || value === '' || keys[i].indexOf('--') === 0) continue;
+          probe.style.setProperty(keys[i], value, 'important');
+          if (!probe.style.getPropertyValue(keys[i])) return '样式值无效：' + keys[i];
+        }
+        keys.forEach(function (k) {
+          if (p.css[k] == null || p.css[k] === '') el.style.removeProperty(k);
+          else el.style.setProperty(k, p.css[k], 'important');
+        });
+        return '';
+      }
+      if (p.type === 'attr') {
+        if (typeof p.name !== 'string' || /^on/i.test(p.name)) return '属性无效';
+        if (p.value == null) el.removeAttribute(p.name); else el.setAttribute(p.name, String(p.value));
+        return '';
+      }
+      if (p.type === 'delete') { el.style.setProperty('display', 'none', 'important'); return ''; }
+      if (p.type === 'interaction') {
+        if (!p.action || !validInteraction(p.action)) return '交互目标或链接无效';
+        el.setAttribute('data-pe-interaction', JSON.stringify(p.action));
+        return '';
+      }
+    } catch (e) { return '应用失败：' + (e && e.message || e); }
+    return '不支持的修改类型';
+  }
+  function previewAiPatches(cmd) {
+    var results = [], applied = [];
+    beginHistory();
+    (Array.isArray(cmd.patches) ? cmd.patches : []).forEach(function (patch, index) {
+      var reason = patch && typeof patch === 'object' ? applyAiPatch(patch) : '补丁格式无效';
+      results.push({ index: index, ok: !reason, reason: reason });
+      if (!reason) applied.push(patch);
+    });
+    var undoable = false;
+    if (applied.length && typeof cmd.previewId === 'string' && cmd.previewId) {
+      captureHistory({ id: cmd.previewId, type: 'batch', patches: applied });
+      undoable = !!historyRecords[cmd.previewId];
+    } else if (historyObserver) { historyObserver.disconnect(); historyObserver = null; }
+    refreshOverlay();
+    return { ok: true, results: results, undoable: undoable };
+  }
   var nudgeGroup = '', nudgeTime = 0, nudgeKey = '';
   function emit(patch) {
     if (patch.liveGroup !== nudgeGroup) { nudgeGroup = ''; nudgeTime = 0; nudgeKey = ''; }
@@ -2412,6 +2537,12 @@
       case 'history-apply':
         var applied = applyHistory(cmd);
         ipcRenderer.sendToHost('pe-history-result', { request: cmd.request, ok: applied }, guestSession);
+        break;
+      case 'ai-context':
+        ipcRenderer.sendToHost('pe-ai-result', Object.assign({ request: cmd.request }, collectAiContext(cmd)), guestSession);
+        break;
+      case 'ai-preview':
+        ipcRenderer.sendToHost('pe-ai-result', Object.assign({ request: cmd.request }, previewAiPatches(cmd)), guestSession);
         break;
       case 'pick-interaction-target':
         if (!interactMode && !panMode && selected) { pickingInteractionType = cmd.actionType || ''; pickingInteractionTarget = true; ipcRenderer.sendToHost('pe-status', '请在画布中点击交互目标，Esc 取消', guestSession); }
