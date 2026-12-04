@@ -8,7 +8,7 @@
   function create(options) {
     var doc = options.document, mount = options.mount, api = options.api, host = options.host, protocol = options.protocol;
     var state = { phase: 'idle', agents: [], settings: null, selection: null, history: [], requestId: '', startedAt: 0,
-      timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false, sending: false };
+      timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false, sending: false, pendingNotified: false };
     var seq = 0;
     function el(tag, cls, text) { var node = doc.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; }
     function button(id, text, cls) { var node = el('button', cls || '', text); node.type = 'button'; node.id = id; return node; }
@@ -54,11 +54,19 @@
       repreviewButton.hidden = state.phase !== 'stale';
       sendButton.disabled = state.phase === 'running' || !agentSelect.value || !(sel && sel.selector);
     }
+    // 「待确认」＝面板处于 pending，且画布上有预览（previewId），或仍有勾选项（正在重建预览）。
+    // 全部取消勾选后清单仍保留以便重新勾选，但画布上没有任何预览，此时不能算待确认，否则关闭窗口、保存、撤销会误弹询问。
+    function hasPending() {
+      return state.phase === 'pending' && (!!state.previewId || state.items.some(function (i) { return i.ok && i.checked; }));
+    }
     function setPhase(phase) {
-      var hadPending = state.phase === 'pending';
       state.phase = phase; if (phase !== 'running') stopTimer(); render();
       // 进入或离开「待确认」时通知宿主：预览不进补丁栈，关闭窗口的脏状态需要把它算进去。
-      if (hadPending !== (phase === 'pending') && typeof host.pendingChanged === 'function') host.pendingChanged();
+      // 与上次通知比较而不是与切换前比较：全部取消勾选时 phase 不变，待确认状态却会变。
+      var now = hasPending();
+      if (now === state.pendingNotified) return;
+      state.pendingNotified = now;
+      if (typeof host.pendingChanged === 'function') host.pendingChanged();
     }
     function startTimer() {
       stopTimer();
@@ -213,7 +221,7 @@
       host.status('画布已被编辑，已撤回 AI 预览，可点「重新预览」');
     }
     async function guard(label) {
-      if (state.phase !== 'pending') return true;
+      if (!hasPending()) return true;
       var choice = await api.confirmPending(label);
       if (choice === 'apply') { await apply(); return true; }
       if (choice === 'discard') { await discard(); return true; }
@@ -266,7 +274,7 @@
     return {
       ready: ready, send: send, handleEvent: handleEvent, apply: apply, discard: discard, externalEdit: externalEdit, guard: guard, resetPreview: resetPreview,
       setSelection: function (sel) { state.selection = sel && sel.selector ? sel : null; render(); },
-      hasPending: function () { return state.phase === 'pending'; },
+      hasPending: hasPending,
       phase: function () { return state.phase; },
       openQuick: function () {
         if (!state.selection) { host.status('请先在画布中选择元件'); return; }

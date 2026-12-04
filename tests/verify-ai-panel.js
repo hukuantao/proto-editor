@@ -7,7 +7,7 @@ const AiPanel = require('../src/ai-panel');
 const dom = new JSDOM('<div id="ai"></div><div id="quick" hidden></div>');
 const doc = dom.window.document;
 const tick = () => new Promise(r => setTimeout(r, 0));
-const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [], pendingChanged: [] };
+const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [], pendingChanged: [], confirm: [] };
 let pendingChoice = 'cancel', runCount = 0, onDiscard = null;
 // 模拟主进程：同一时刻只允许一个请求，第二次 run 返回 busy；failRunOnce 让下一次 run 启动失败。
 let simulateMain = false, mainActive = false, failRunOnce = false, mainPanel = null;
@@ -16,7 +16,7 @@ const api = {
   getSettings: async () => ({ defaultAgent: 'codex', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false }),
   saveSettings: async s => { calls.saved.push(s); return { ok: true, settings: s }; },
   confirmPrivacy: async () => true,
-  confirmPending: async () => pendingChoice,
+  confirmPending: async label => { calls.confirm.push(label); return pendingChoice; },
   run: async payload => {
     calls.run.push(payload);
     if (failRunOnce) { failRunOnce = false; return { ok: false, code: 'spawn', error: '无法启动 Claude Code' }; }
@@ -183,6 +183,74 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   assert.strictEqual(panel.phase(), 'idle', '重试启动失败后回到 idle');
   assert.match(doc.getElementById('ai-log').textContent, /无法启动 Claude Code/);
   assert.strictEqual(doc.getElementById('ai-progress').hidden, true);
+
+  // 全部取消勾选：清单保留供重新勾选，但画布上已没有任何预览，不再算待确认（关闭窗口、保存、撤销等不应误弹询问）。
+  assert.strictEqual(panel.phase(), 'idle');
+  await panel.send('取消勾选全部');
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '两处修改', patches: [style('r1', '5px'), style('r2', '6px')] } }); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'pending'); assert.strictEqual(panel.hasPending(), true);
+  const boxes = () => doc.querySelectorAll('#ai-pending li input');
+  assert.strictEqual(boxes().length, 2);
+  const notifiedBeforeUncheck = calls.pendingChanged.length;
+  assert.strictEqual(calls.pendingChanged.at(-1), true);
+  boxes()[0].click(); await tick(); await tick();
+  assert.strictEqual(panel.hasPending(), true, '还剩一项勾选，画布上仍有预览');
+  assert.strictEqual(calls.pendingChanged.length, notifiedBeforeUncheck, '仍有预览时不重复通知');
+  const previewsBeforeEmpty = calls.preview.length, discardsBeforeEmpty = calls.discard.length;
+  boxes()[1].click(); await tick(); await tick();
+  assert.strictEqual(calls.discard.length, discardsBeforeEmpty + 1, '最后一项取消勾选时撤回画布上的预览');
+  assert.strictEqual(calls.preview.length, previewsBeforeEmpty, '没有勾选项时不再发起预览');
+  assert.strictEqual(panel.phase(), 'pending', '清单保留，仍可重新勾选');
+  assert.strictEqual(panel.hasPending(), false, '没有勾选项也没有画布预览，不算待确认');
+  assert.deepStrictEqual(calls.pendingChanged.slice(notifiedBeforeUncheck), [false], '离开待确认时通知宿主一次');
+  assert.strictEqual(doc.getElementById('ai-pending').hidden, false);
+  assert.strictEqual(doc.querySelectorAll('#ai-pending li').length, 2, '清单仍然显示');
+  assert.deepStrictEqual([...boxes()].map(b => [b.checked, b.disabled]), [[false, false], [false, false]], '复选框保持可用');
+  const confirmsBeforeGuard = calls.confirm.length, discardsBeforeGuard = calls.discard.length, commitsBeforeGuard = calls.commit.length;
+  pendingChoice = 'discard';
+  assert.strictEqual(await panel.guard('保存'), true, '零勾选时 guard 直接放行');
+  pendingChoice = 'cancel';
+  assert.strictEqual(calls.confirm.length, confirmsBeforeGuard, '不弹应用/放弃询问');
+  assert.strictEqual(calls.discard.length, discardsBeforeGuard, 'guard 不调用 host.discard');
+  assert.strictEqual(calls.commit.length, commitsBeforeGuard, 'guard 不提交');
+  assert.strictEqual(panel.phase(), 'pending', 'guard 不改动清单');
+  // 重新勾选一项：恢复预览与待确认，再次通知宿主。
+  boxes()[1].click(); await tick(); await tick();
+  assert.deepStrictEqual(calls.preview.at(-1).patches.map(p => p.selector), ['#tip']);
+  assert.strictEqual(panel.hasPending(), true, '重新勾选后恢复待确认');
+  assert.deepStrictEqual(calls.pendingChanged.slice(notifiedBeforeUncheck), [false, true], '重新进入待确认再通知一次');
+  assert.strictEqual(await panel.guard('保存'), false, '有预览时 guard 照常询问');
+  assert.strictEqual(calls.confirm.length, confirmsBeforeGuard + 1);
+  // 再次全部取消后点「放弃」：清空清单，不重复通知。
+  boxes()[1].click(); await tick(); await tick();
+  assert.strictEqual(panel.hasPending(), false);
+  assert.deepStrictEqual(calls.pendingChanged.slice(notifiedBeforeUncheck), [false, true, false]);
+  const discardsBeforeClear = calls.discard.length;
+  doc.getElementById('ai-discard').click(); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'idle'); assert.strictEqual(panel.hasPending(), false);
+  assert.strictEqual(doc.querySelectorAll('#ai-pending li').length, 0, '放弃后清单清空');
+  assert.strictEqual(doc.getElementById('ai-pending').hidden, true);
+  assert.strictEqual(calls.discard.length, discardsBeforeClear, '画布上本来就没有预览，无需再撤回');
+  assert.deepStrictEqual(calls.pendingChanged.slice(notifiedBeforeUncheck), [false, true, false], '已不是待确认，放弃不重复通知');
+  assert.strictEqual(calls.status.at(-1), '已放弃 AI 修改');
+  // 零勾选时点「应用」不提交任何东西（沿用既有行为：按放弃处理）。
+  await panel.send('零勾选应用');
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '一处修改', patches: [style('r1', '7px')] } }); await tick(); await tick();
+  boxes()[0].click(); await tick(); await tick();
+  assert.strictEqual(panel.hasPending(), false);
+  const commitsBeforeApply = calls.commit.length;
+  assert.strictEqual(await panel.apply(), false); assert.strictEqual(calls.commit.length, commitsBeforeApply, '零勾选时应用不提交');
+  assert.strictEqual(panel.phase(), 'idle');
+  // 与页面重载（resetPreview）不冲突：零勾选的清单同样随重载清空，宿主不会被重复通知。
+  await panel.send('零勾选后重载');
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '再一处修改', patches: [style('r1', '8px')] } }); await tick(); await tick();
+  boxes()[0].click(); await tick(); await tick();
+  assert.strictEqual(panel.hasPending(), false);
+  const notifiedBeforeReset = calls.pendingChanged.length;
+  assert.strictEqual(panel.resetPreview(), true);
+  assert.strictEqual(panel.phase(), 'idle'); assert.strictEqual(doc.querySelectorAll('#ai-pending li').length, 0);
+  assert.strictEqual(calls.pendingChanged.length, notifiedBeforeReset, '本来就不算待确认，重载不再通知');
+  assert.strictEqual(await panel.guard('保存'), true);
 
   // 宿主没有提供 pendingChanged 时（回调可选）面板照常工作。
   const dom2 = new JSDOM('<div id="ai"></div>'), doc2 = dom2.window.document;
