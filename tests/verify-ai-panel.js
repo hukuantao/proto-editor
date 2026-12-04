@@ -8,7 +8,7 @@ const dom = new JSDOM('<div id="ai"></div><div id="quick" hidden></div>');
 const doc = dom.window.document;
 const tick = () => new Promise(r => setTimeout(r, 0));
 const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [] };
-let pendingChoice = 'cancel', runCount = 0;
+let pendingChoice = 'cancel', runCount = 0, onDiscard = null;
 const api = {
   detect: async () => ({ agents: [{ id: 'claude', label: 'Claude Code', available: true, version: '2.1.330' }, { id: 'codex', label: 'Codex', available: false, reason: '未安装' }] }),
   getSettings: async () => ({ defaultAgent: 'codex', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false }),
@@ -22,7 +22,7 @@ const host = {
   getDocumentKey: () => 'doc-1',
   requestContext: async () => ({ ok: true, refs: { r1: '#btn', r2: '#tip' }, context: { selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>' }] } }),
   preview: async (patches, id) => { calls.preview.push({ patches, id }); return { ok: true, undoable: true, results: patches.map((p, index) => ({ index, ok: true, reason: '' })) }; },
-  discard: async id => { calls.discard.push(id); return true; },
+  discard: async id => { calls.discard.push(id); if (onDiscard) await onDiscard(); return true; },
   commit: batch => calls.commit.push(batch),
   status: text => calls.status.push(text),
   showTab: () => {}
@@ -112,6 +112,33 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   quick.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick(); await tick();
   assert.strictEqual(doc.getElementById('quick').hidden, true);
   assert.match(calls.run.at(-1).prompt, /文字加粗/);
+
+  // 页面重载：预览已随页面消失，面板放弃待确认状态，且不再调用 host.discard。
+  panel.handleEvent({ requestId: 'req-7', type: 'result', data: { message: '已加粗', patches: [style('r1', '1px')] } }); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'pending');
+  const discardsBeforeReset = calls.discard.length, statusBeforeReset = calls.status.length;
+  assert.strictEqual(panel.resetPreview(), true);
+  assert.strictEqual(panel.phase(), 'idle'); assert.strictEqual(panel.hasPending(), false);
+  assert.strictEqual(calls.discard.length, discardsBeforeReset, '画布已被重载，不再撤回预览');
+  assert.strictEqual(doc.querySelectorAll('#ai-pending li').length, 0);
+  assert.strictEqual(doc.getElementById('ai-pending').hidden, true);
+  assert.match(calls.status.at(-1), /重载/); assert.match(doc.getElementById('ai-log').textContent, /预览页面已重载/);
+  assert.strictEqual(await panel.guard('保存'), true, '重载后不再弹待确认');
+  assert.strictEqual(panel.resetPreview(), false, '无待确认时是空操作');
+  assert.strictEqual(calls.status.length, statusBeforeReset + 1);
+
+  // 撤回预览失败导致宿主重载（回调 resetPreview）时，不能抹掉调用方正在处理的状态。
+  await panel.send('再来一次');
+  panel.handleEvent({ requestId: 'req-8', type: 'result', data: { message: '改成蓝色', patches: [style('r1', '2px')] } }); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'pending');
+  let resetDuringDiscard = null;
+  onDiscard = () => { resetDuringDiscard = panel.resetPreview(); };
+  await panel.externalEdit();
+  onDiscard = null;
+  assert.strictEqual(resetDuringDiscard, false, '撤回期间的重载回调是空操作');
+  assert.strictEqual(panel.phase(), 'stale'); assert.strictEqual(doc.querySelectorAll('#ai-pending li').length, 1, '清单保留，可重新预览');
+  doc.getElementById('ai-discard').click(); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'idle');
 
   // 设置：保存超时与默认 agent。
   panel.openSettings();

@@ -747,6 +747,7 @@
     setStatus('正在查看跳转页面，可点击“返回原预览”继续编辑');
   }
   function loadPreview(restore) {
+    if (aiPanel) aiPanel.resetPreview(); // 重载会清掉画布上尚未应用的 AI 预览，面板的待确认状态同步失效
     prototypeThemeColor = null;
     if (contextMenu) contextMenu.hide();
     pendingHistoryRestore = restore || null;
@@ -806,11 +807,13 @@
       if (saved.message) setStatus(saved.message);
     });
   }
-  function historyRequest(command, channel) {
+  // timeoutMs 可选，默认 1200 毫秒；AI 的上下文采集与预览较慢，调用方传入更长的超时。
+  var AI_REQUEST_TIMEOUT = 10000;
+  function historyRequest(command, channel, timeoutMs) {
     if (!activeGuestSession || navigationAway || !wv.send) return Promise.resolve(null);
     var request = 'history-' + (++historySequence), session = activeGuestSession;
     return new Promise(function (resolve) {
-      var timer = setTimeout(function () { delete historyRequests[request]; resolve(null); }, 1200);
+      var timer = setTimeout(function () { delete historyRequests[request]; resolve(null); }, timeoutMs || 1200);
       historyRequests[request] = { channel: channel, session: session, resolve: function (data) {
         clearTimeout(timer); delete historyRequests[request]; resolve(data);
       } };
@@ -1475,8 +1478,13 @@
     }).catch(function (e) { setStatus((e && e.message) || String(e)); });
     return historyQueue;
   }
-  function doUndo() { return aiGuard('撤销').then(function (ok) { return ok ? queueHistory('undo') : undefined; }); }
-  function doRedo() { return aiGuard('重做').then(function (ok) { return ok ? queueHistory('redo') : undefined; }); }
+  // 有待确认的 AI 预览时，守卫弹窗处理完预览（应用/放弃）即止，不再顺带撤销/重做一步历史。
+  function guardedHistory(label, direction) {
+    var hadPending = !!(aiPanel && aiPanel.hasPending());
+    return aiGuard(label).then(function (ok) { return ok && !hadPending ? queueHistory(direction) : undefined; });
+  }
+  function doUndo() { return guardedHistory('撤销', 'undo'); }
+  function doRedo() { return guardedHistory('重做', 'redo'); }
   $('btn-undo').addEventListener('click', doUndo);
   $('btn-redo').addEventListener('click', doRedo);
 
@@ -2199,8 +2207,14 @@
       document: document, mount: $('inspector-ai'), quickMount: $('ai-quick'), protocol: window.PEAiProtocol, api: api.ai,
       host: {
         getDocumentKey: function () { return (state.path || '') + '|' + (activeGuestSession || ''); },
-        requestContext: function (sel) { return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors }, 'pe-ai-result'); },
-        preview: function (patches, previewId) { return historyRequest({ cmd: 'ai-preview', patches: patches, previewId: previewId }, 'pe-ai-result'); },
+        requestContext: function (sel) { return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors }, 'pe-ai-result', AI_REQUEST_TIMEOUT); },
+        preview: function (patches, previewId) {
+          return historyRequest({ cmd: 'ai-preview', patches: patches, previewId: previewId }, 'pe-ai-result', AI_REQUEST_TIMEOUT).then(function (result) {
+            // 超时：guest 可能已应用补丁，补发撤销清理（guest 按序处理；未应用时 id 不存在，只回 ok:false，不改动历史）。
+            if (!result) historyRequest({ cmd: 'history-apply', direction: 'undo', ids: [previewId] }, 'pe-history-result');
+            return result;
+          });
+        },
         discard: discardAiPreview,
         commit: commitAiBatch,
         status: setStatus,

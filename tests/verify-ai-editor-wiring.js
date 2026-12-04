@@ -19,8 +19,18 @@ assert.match(editor, /function aiGuard\(label\)/);
   const re = new RegExp('async function ' + name + '\\([^)]*\\) \\{\\s*if \\(!\\(await aiGuard\\(');
   assert.match(editor, re, name + ' 先检查待确认的 AI 修改');
 });
-assert.match(editor, /function doUndo\(\) \{ return aiGuard\('撤销'\)/);
-assert.match(editor, /function doRedo\(\) \{ return aiGuard\('重做'\)/);
+// 待确认时只处理预览（应用/放弃），不再顺带执行历史操作。
+assert.match(editor, /function guardedHistory\(label, direction\) \{\s*var hadPending = !!\(aiPanel && aiPanel\.hasPending\(\)\);\s*return aiGuard\(label\)\.then\(function \(ok\) \{ return ok && !hadPending \? queueHistory\(direction\) : undefined; \}\);/);
+assert.match(editor, /function doUndo\(\) \{ return guardedHistory\('撤销', 'undo'\); \}/);
+assert.match(editor, /function doRedo\(\) \{ return guardedHistory\('重做', 'redo'\); \}/);
+// AI 请求用更长的超时，预览超时后补发撤销以清理可能已应用的画布修改；其余调用方仍用默认超时。
+assert.match(editor, /function historyRequest\(command, channel, timeoutMs\) \{/);
+assert.match(editor, /\}, timeoutMs \|\| 1200\);/);
+assert.match(editor, /cmd: 'ai-context'[^\n]*'pe-ai-result', AI_REQUEST_TIMEOUT\)/);
+assert.match(editor, /cmd: 'ai-preview'[^\n]*'pe-ai-result', AI_REQUEST_TIMEOUT\)/);
+assert.match(editor, /if \(!result\) historyRequest\(\{ cmd: 'history-apply', direction: 'undo', ids: \[previewId\] \}, 'pe-history-result'\);/);
+// 页面重载会清掉画布上的预览，面板待确认状态随之失效。
+assert.match(editor, /function loadPreview\(restore\) \{\s*if \(aiPanel\) aiPanel\.resetPreview\(\);/);
 assert.match(editor, /window\.__peSaveForClose = async function \(\) \{\s*if \(!\(await aiGuard\('关闭窗口'\)\)\) return false;/);
 assert.match(editor, /if \(aiPanel\) aiPanel\.externalEdit\(\);/);
 assert.match(editor, /if \(aiPanel\) aiPanel\.setSelection\(state\.selected\);/);

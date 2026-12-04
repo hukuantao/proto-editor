@@ -8,7 +8,7 @@
   function create(options) {
     var doc = options.document, mount = options.mount, api = options.api, host = options.host, protocol = options.protocol;
     var state = { phase: 'idle', agents: [], settings: null, selection: null, history: [], requestId: '', startedAt: 0,
-      timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false };
+      timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false };
     var seq = 0;
     function el(tag, cls, text) { var node = doc.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; }
     function button(id, text, cls) { var node = el('button', cls || '', text); node.type = 'button'; node.id = id; return node; }
@@ -159,7 +159,17 @@
     async function discardPreview() {
       if (!state.previewId) return true;
       var id = state.previewId; state.previewId = '';
-      await host.discard(id);
+      // 撤回失败时宿主会重载页面并回调 resetPreview，此时由调用方继续处理状态，故用标记跳过。
+      state.discarding = true;
+      try { await host.discard(id); } finally { state.discarding = false; }
+      return true;
+    }
+    // 页面重载后画布上的预览已不存在：只清理面板状态，不再调用 host.discard。
+    function resetPreview() {
+      if (state.phase !== 'pending' || state.discarding) return false;
+      clearItems(); setPhase('idle');
+      addLog('system', '预览页面已重载，未应用的 AI 修改已失效');
+      host.status('预览页面已重载，已放弃未应用的 AI 修改');
       return true;
     }
     async function toggle(item, checked) {
@@ -238,7 +248,7 @@
     var ready = refreshAgents().catch(function (e) { addLog('error', '无法探测本机 agent：' + (e && e.message || e)); });
     render();
     return {
-      ready: ready, send: send, handleEvent: handleEvent, apply: apply, discard: discard, externalEdit: externalEdit, guard: guard,
+      ready: ready, send: send, handleEvent: handleEvent, apply: apply, discard: discard, externalEdit: externalEdit, guard: guard, resetPreview: resetPreview,
       setSelection: function (sel) { state.selection = sel && sel.selector ? sel : null; render(); },
       hasPending: function () { return state.phase === 'pending'; },
       phase: function () { return state.phase; },
