@@ -166,6 +166,22 @@
     var text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
     return text.length > 40 ? text.slice(0, 40) + '…' : text;
   }
+  // 确认清单里的链接地址：它是 AI 补丁唯一的人工闸门，截断会把真实主机挤出视野，用户名段（paypal.com@evil.example）还能伪装成可信域名。
+  // 带主机的地址（http(s)://、协议相对 //host，含反斜杠写法）先用 URL 解析出真实主机并完整显示，再附最多 200 个字符的地址；
+  // 相对路径、锚点等无主机的值沿用 brief；解析失败时明确标注，不抛异常。
+  var LINK_MAX = 200;
+  var LINK_SCHEME = /^https?:/i;
+  var LINK_PROTOCOL_RELATIVE = /^[\\/]{2}/;
+  function describeLink(value) {
+    var raw = String(value == null ? '' : value).trim();
+    var hasScheme = LINK_SCHEME.test(raw);
+    if (!hasScheme && !LINK_PROTOCOL_RELATIVE.test(raw)) return brief(value);
+    var full = raw.replace(/\s+/g, ' ');
+    if (full.length > LINK_MAX) full = full.slice(0, LINK_MAX) + '…';
+    var host = '';
+    try { host = new URL(hasScheme ? raw : 'https:' + raw).host; } catch (e) { host = ''; }
+    return host ? '主机 ' + host + '：' + full : '主机无法解析：' + full;
+  }
   // 触发与动作名称沿用编辑器交互面板里的叫法。
   var TRIGGER_NAMES = { click: '点击', mouseenter: '鼠标移入', mouseleave: '鼠标移出' };
   var ACTION_NAMES = { navigate: '打开链接', show: '显示', hide: '隐藏', toggle: '切换显隐', text: '修改文字', delay: '延时', 'dialog-open': '打开弹窗', 'dialog-close': '关闭弹窗' };
@@ -173,7 +189,7 @@
   function describeAction(action) {
     if (!action || typeof action !== 'object') return '无效动作';
     var name = ACTION_NAMES[action.type] || brief(action.type);
-    if (action.type === 'navigate') return name + ' ' + brief(action.value);
+    if (action.type === 'navigate') return name + ' ' + describeLink(action.value);
     if (action.type === 'delay') return name + ' ' + brief(action.ms) + 'ms';
     if (action.type === 'text') return name + ' ' + brief(action.target) + ' = ' + (action.value == null ? '（缺少文字）' : '「' + brief(action.value) + '」');
     return name + ' ' + brief(action.target);
@@ -195,7 +211,10 @@
       return head + '：' + item.css.map(function (c) { return (c && c.property) + ' ' + (c && c.value == null ? '清除' : brief(c && c.value)); }).join('，');
     }
     if (item.op === 'text') return head + '：' + brief(item.value);
-    if (item.op === 'attr') return head + '：' + brief(item.name) + ' = ' + (item.value == null ? '移除' : brief(item.value));
+    if (item.op === 'attr') {
+      var isLink = LINK_ATTRS.indexOf(String(item.name || '').trim().toLowerCase()) >= 0;
+      return head + '：' + brief(item.name) + ' = ' + (item.value == null ? '移除' : isLink ? describeLink(item.value) : brief(item.value));
+    }
     if (item.op === 'interaction' && Array.isArray(item.groups)) return head + '：' + describeGroups(item.groups);
     return head;
   }

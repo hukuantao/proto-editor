@@ -131,12 +131,57 @@ const phishing = interactionCase([
   { trigger: 'mouseenter', actions: [{ type: 'text', target: 'r2', value: '欢迎', ms: null }, { type: 'toggle', target: 'r2', value: null, ms: null }] },
   { trigger: 'mouseleave', actions: [{ type: 'delay', target: null, value: null, ms: 300 }, { type: 'dialog-open', target: 'r2', value: null, ms: null }] }]);
 assert.strictEqual(phishing.ok, true);
-assert.strictEqual(phishing.summary, '交互 r1：点击 → 打开链接 https://phish.example/login；点击 → 隐藏 r2；鼠标移入 → 修改文字 r2 = 「欢迎」；' +
+assert.strictEqual(phishing.summary, '交互 r1：点击 → 打开链接 主机 phish.example：https://phish.example/login；点击 → 隐藏 r2；鼠标移入 → 修改文字 r2 = 「欢迎」；' +
   '鼠标移入 → 切换显隐 r2；鼠标移出 → 延时 300ms；鼠标移出 → 打开弹窗 r2');
 assert.doesNotMatch(phishing.summary, /组交互/);
-const longUrl = 'https://example.com/' + 'a'.repeat(60);
-const longSummary = interactionCase([{ trigger: 'click', actions: [{ type: 'navigate', target: null, value: longUrl, ms: null }] }]).summary;
-assert.ok(longSummary.includes('…') && !longSummary.includes(longUrl), '过长的跳转地址被截断：' + longSummary);
+
+// 链接地址：确认清单是人工闸门，真实主机必须完整可见，不能被 40 字符截断挤掉（伪装域名）；完整地址最多显示 200 个字符。
+const navigateSummary = value => interactionCase([{ trigger: 'click', actions: [{ type: 'navigate', target: null, value, ms: null }] }]).summary;
+const attrSummary = (name, value) => P.toPatches([{ ...base, op: 'attr', ref: 'r1', name, value }], refs)[0].summary;
+const phishUrl = 'https://secure-login-verification-center.phish-example-domain.com/login?next=/home';
+assert.strictEqual(navigateSummary(phishUrl), '交互 r1：点击 → 打开链接 主机 secure-login-verification-center.phish-example-domain.com：' + phishUrl);
+assert.strictEqual(attrSummary('href', phishUrl), '属性 r1：href = 主机 secure-login-verification-center.phish-example-domain.com：' + phishUrl);
+assert.strictEqual(attrSummary('SRC', phishUrl), '属性 r1：SRC = 主机 secure-login-verification-center.phish-example-domain.com：' + phishUrl, '属性名大小写不影响链接识别');
+assert.ok(!navigateSummary(phishUrl).includes('…'), '200 字符以内的地址不截断');
+// 超过 200 个字符：主机仍完整显示在最前面，地址截到 200 个字符再加「…」。
+const longUrl = 'https://example.com/' + 'a'.repeat(300);
+assert.strictEqual(navigateSummary(longUrl), '交互 r1：点击 → 打开链接 主机 example.com：' + longUrl.slice(0, 200) + '…');
+assert.strictEqual(attrSummary('src', longUrl), '属性 r1：src = 主机 example.com：' + longUrl.slice(0, 200) + '…');
+const longHostUrl = 'https://' + 'x'.repeat(60) + '.evil.example/' + 'b'.repeat(300);
+assert.ok(navigateSummary(longHostUrl).includes('主机 ' + 'x'.repeat(60) + '.evil.example：'), '主机即使很长也不截断');
+// 用户名段伪装可信域名、端口、大写、协议相对地址：显示真实主机。
+assert.strictEqual(navigateSummary('https://paypal.com@evil.example/login'), '交互 r1：点击 → 打开链接 主机 evil.example：https://paypal.com@evil.example/login');
+assert.strictEqual(navigateSummary('http://evil.example:8443/x'), '交互 r1：点击 → 打开链接 主机 evil.example:8443：http://evil.example:8443/x');
+assert.strictEqual(navigateSummary('HTTPS://Evil.Example/x'), '交互 r1：点击 → 打开链接 主机 evil.example：HTTPS://Evil.Example/x');
+assert.strictEqual(navigateSummary('//cdn.evil.example/x'), '交互 r1：点击 → 打开链接 主机 cdn.evil.example：//cdn.evil.example/x');
+assert.strictEqual(attrSummary('src', '//cdn.evil.example/a.png'), '属性 r1：src = 主机 cdn.evil.example：//cdn.evil.example/a.png');
+assert.strictEqual(navigateSummary('/\\evil.example/x'), '交互 r1：点击 → 打开链接 主机 evil.example：/\\evil.example/x', '反斜杠写法的协议相对地址同样解析主机');
+assert.strictEqual(navigateSummary('https:evil.example/x'), '交互 r1：点击 → 打开链接 主机 evil.example：https:evil.example/x', '缺少斜杠的写法同样解析主机');
+// 无主机的值保持原样（沿用 brief 的 40 字符截断）：相对路径、锚点、文件名。
+assert.strictEqual(navigateSummary('page2.html'), '交互 r1：点击 → 打开链接 page2.html');
+assert.strictEqual(navigateSummary('#top'), '交互 r1：点击 → 打开链接 #top');
+assert.strictEqual(attrSummary('href', './a/b.html?x=1'), '属性 r1：href = ./a/b.html?x=1');
+assert.strictEqual(attrSummary('href', '/docs/index.html'), '属性 r1：href = /docs/index.html');
+const longRelative = 'sub/' + 'dir/'.repeat(20) + 'page.html';
+assert.strictEqual(navigateSummary(longRelative), '交互 r1：点击 → 打开链接 ' + longRelative.slice(0, 40) + '…');
+assert.strictEqual(attrSummary('href', longRelative), '属性 r1：href = ' + longRelative.slice(0, 40) + '…');
+// 非链接属性仍按 brief 截断；被拒绝的链接（不会预览）也不受影响。
+assert.strictEqual(attrSummary('title', phishUrl), '属性 r1：title = ' + phishUrl.slice(0, 40) + '…');
+assert.strictEqual(attrSummary('href', 'javascript:alert(1)'), '属性 r1：href = javascript:alert(1)');
+// 无法解析的地址不抛异常，明确标注无法确认主机，仍最多显示 200 个字符。
+['https://', 'http://[bad', 'https://exa mple.evil.example/x', 'https://%zz.example/', '//'].forEach(value => {
+  let summary;
+  assert.doesNotThrow(() => { summary = navigateSummary(value); }, value);
+  assert.strictEqual(summary, '交互 r1：点击 → 打开链接 主机无法解析：' + value, value);
+  assert.doesNotThrow(() => P.summarize({ op: 'attr', ref: 'r1', name: 'href', value }), value);
+});
+const longBad = 'https://exa mple.' + 'z'.repeat(300);
+assert.strictEqual(navigateSummary(longBad), '交互 r1：点击 → 打开链接 主机无法解析：' + longBad.slice(0, 200) + '…');
+assert.doesNotThrow(() => P.summarize({ op: 'attr', ref: 'r1', name: 'href', value: 5 }));
+assert.doesNotThrow(() => P.summarize({ op: 'interaction', ref: 'r1', groups: [{ trigger: 'click', actions: [{ type: 'navigate', value: null }] }] }));
+// 摘要只影响显示：放行与拒绝行为不变。
+assert.strictEqual(P.toPatches([{ ...base, op: 'attr', ref: 'r1', name: 'href', value: phishUrl }], refs)[0].ok, true);
+assert.strictEqual(P.toPatches([{ ...base, op: 'attr', ref: 'r1', name: 'href', value: 'javascript:alert(1)' }], refs)[0].ok, false);
 assert.strictEqual(P.summarize({ op: 'interaction', ref: 'r1', groups: [] }), '交互 r1：无交互');
 assert.doesNotThrow(() => P.summarize({ op: 'interaction', ref: 'r1', groups: [null, { trigger: 'click' }, { trigger: 'click', actions: [null, { type: 'hide' }] }] }));
 assert.strictEqual(P.summarize({ op: 'interaction', ref: 'r1', groups: [null, { trigger: 'click' }] }), '交互 r1：未知触发 → （无动作）；点击 → （无动作）');
