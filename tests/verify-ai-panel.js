@@ -7,15 +7,25 @@ const AiPanel = require('../src/ai-panel');
 const dom = new JSDOM('<div id="ai"></div><div id="quick" hidden></div>');
 const doc = dom.window.document;
 const tick = () => new Promise(r => setTimeout(r, 0));
-const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [] };
+const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [], pendingChanged: [] };
 let pendingChoice = 'cancel', runCount = 0, onDiscard = null;
+// 模拟主进程：同一时刻只允许一个请求，第二次 run 返回 busy；failRunOnce 让下一次 run 启动失败。
+let simulateMain = false, mainActive = false, failRunOnce = false, mainPanel = null;
 const api = {
   detect: async () => ({ agents: [{ id: 'claude', label: 'Claude Code', available: true, version: '2.1.330' }, { id: 'codex', label: 'Codex', available: false, reason: '未安装' }] }),
   getSettings: async () => ({ defaultAgent: 'codex', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false }),
   saveSettings: async s => { calls.saved.push(s); return { ok: true, settings: s }; },
   confirmPrivacy: async () => true,
   confirmPending: async () => pendingChoice,
-  run: async payload => { calls.run.push(payload); return { ok: true, requestId: 'req-' + (++runCount) }; },
+  run: async payload => {
+    calls.run.push(payload);
+    if (failRunOnce) { failRunOnce = false; return { ok: false, code: 'spawn', error: '无法启动 Claude Code' }; }
+    if (simulateMain) {
+      if (mainActive) return { ok: false, code: 'busy', error: '已有 AI 请求正在运行' };
+      mainActive = true;
+    }
+    return { ok: true, requestId: 'req-' + (++runCount) };
+  },
   cancel: async id => { calls.cancel.push(id); return { ok: true }; }
 };
 const host = {
@@ -24,12 +34,14 @@ const host = {
   preview: async (patches, id) => { calls.preview.push({ patches, id }); return { ok: true, undoable: true, results: patches.map((p, index) => ({ index, ok: true, reason: '' })) }; },
   discard: async id => { calls.discard.push(id); if (onDiscard) await onDiscard(); return true; },
   commit: batch => calls.commit.push(batch),
+  pendingChanged: () => calls.pendingChanged.push(mainPanel.hasPending()),
   status: text => calls.status.push(text),
   showTab: () => {}
 };
 const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property: 'border-radius', value }], name: null, groups: null });
 (async function () {
   const panel = AiPanel.create({ document: doc, mount: doc.getElementById('ai'), quickMount: doc.getElementById('quick'), protocol, api, host });
+  mainPanel = panel;
   await panel.ready;
   const agent = doc.getElementById('ai-agent');
   assert.strictEqual(agent.value, 'claude', '默认 agent 不可用时选第一个可用的');
@@ -53,6 +65,7 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   panel.handleEvent({ requestId: 'req-1', type: 'result', data: { message: '已改为圆角', patches: [style('r1', '12px'), style('r9', '1px'), style('r2', '4px')] } });
   await tick(); await tick();
   assert.strictEqual(panel.phase(), 'pending');
+  assert.deepStrictEqual(calls.pendingChanged, [true], '进入待确认时通知宿主（running 与 idle 之间的切换不通知）');
   assert.strictEqual(calls.preview.length, 1);
   assert.deepStrictEqual(calls.preview[0].patches.map(p => p.selector), ['#btn', '#tip'], 'ref 无效的补丁不预览');
   const rows = doc.querySelectorAll('#ai-pending li');
@@ -72,6 +85,7 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   assert.deepStrictEqual([calls.commit[0].id, calls.commit[0].type, calls.commit[0].patches.length], [calls.preview[1].id, 'batch', 1]);
   assert.match(calls.commit[0].hint, /^AI：已改为圆角/);
   assert.strictEqual(panel.phase(), 'idle'); assert.strictEqual(await panel.guard('保存'), true, '无预览时直接放行');
+  assert.deepStrictEqual(calls.pendingChanged, [true, false], '应用后离开待确认再通知一次；勾选重新预览期间始终待确认，不重复通知');
 
   // 多轮：上一轮写入历史；无效输出自动重试一次，第二次失败显示原始回复。
   await panel.send('再加阴影');
@@ -88,11 +102,14 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   await panel.externalEdit();
   assert.strictEqual(calls.discard.length, discards + 1);
   assert.strictEqual(panel.phase(), 'stale'); assert.strictEqual(panel.hasPending(), false);
+  assert.strictEqual(calls.pendingChanged.at(-1), false, '画布被编辑后预览已撤回，不再算待确认');
   assert.strictEqual(doc.getElementById('ai-repreview').hidden, false);
   doc.getElementById('ai-repreview').click(); await tick(); await tick();
   assert.strictEqual(panel.phase(), 'pending');
+  assert.strictEqual(calls.pendingChanged.at(-1), true, '重新预览后重新算待确认');
   doc.getElementById('ai-discard').click(); await tick(); await tick();
   assert.strictEqual(panel.phase(), 'idle');
+  assert.strictEqual(calls.pendingChanged.at(-1), false, '放弃后离开待确认');
 
   // 取消与未登录提示。
   await panel.send('试试');
@@ -119,6 +136,7 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   const discardsBeforeReset = calls.discard.length, statusBeforeReset = calls.status.length;
   assert.strictEqual(panel.resetPreview(), true);
   assert.strictEqual(panel.phase(), 'idle'); assert.strictEqual(panel.hasPending(), false);
+  assert.strictEqual(calls.pendingChanged.at(-1), false, '页面重载使预览失效，同样通知宿主');
   assert.strictEqual(calls.discard.length, discardsBeforeReset, '画布已被重载，不再撤回预览');
   assert.strictEqual(doc.querySelectorAll('#ai-pending li').length, 0);
   assert.strictEqual(doc.getElementById('ai-pending').hidden, true);
@@ -139,6 +157,42 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   assert.strictEqual(panel.phase(), 'stale'); assert.strictEqual(doc.querySelectorAll('#ai-pending li').length, 1, '清单保留，可重新预览');
   doc.getElementById('ai-discard').click(); await tick(); await tick();
   assert.strictEqual(panel.phase(), 'idle');
+
+  // 双击发送（或 Enter 加点击）：第二次不能再调用 api.run，否则它的 busy 失败会把第一次的 running 覆盖成 idle，结果被丢弃。
+  simulateMain = true; mainActive = false;
+  const runsBeforeDouble = calls.run.length;
+  const doubleResults = await Promise.all([panel.send('双击发送'), panel.send('双击发送')]);
+  simulateMain = false;
+  assert.deepStrictEqual(doubleResults, [true, false], '重入的第二次发送直接返回 false');
+  assert.strictEqual(calls.run.length, runsBeforeDouble + 1, 'api.run 只被调用一次');
+  assert.strictEqual(panel.phase(), 'running', '第一次请求仍在运行');
+  assert.strictEqual(doc.getElementById('ai-progress').hidden, false, '进度与取消按钮仍可见');
+  assert.doesNotMatch(doc.getElementById('ai-log').textContent, /已有 AI 请求正在运行/);
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '双击也只改一次', patches: [style('r1', '3px')] } }); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'pending', '第一次的结果仍被接收');
+  doc.getElementById('ai-discard').click(); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'idle');
+  // 发送结束后可以再次发送（sending 标记已复位）。
+  assert.strictEqual(await panel.send('再发一次'), true);
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'error', code: 'cancelled', message: '已取消' });
+  assert.strictEqual(panel.phase(), 'idle');
+  // 输出无效后的自动重试若启动失败，应回到 idle 而不是停在 running。
+  await panel.send('重试会失败');
+  failRunOnce = true;
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: 'not json' }); await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'idle', '重试启动失败后回到 idle');
+  assert.match(doc.getElementById('ai-log').textContent, /无法启动 Claude Code/);
+  assert.strictEqual(doc.getElementById('ai-progress').hidden, true);
+
+  // 宿主没有提供 pendingChanged 时（回调可选）面板照常工作。
+  const dom2 = new JSDOM('<div id="ai"></div>'), doc2 = dom2.window.document;
+  const panel2 = AiPanel.create({ document: doc2, mount: doc2.getElementById('ai'), protocol, api, host: Object.assign({}, host, { pendingChanged: undefined }) });
+  await panel2.ready; panel2.setSelection({ selector: '#btn' });
+  assert.strictEqual(await panel2.send('无回调'), true);
+  panel2.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: 'm', patches: [style('r1', '1px')] } }); await tick(); await tick();
+  assert.strictEqual(panel2.phase(), 'pending');
+  await panel2.discard(); assert.strictEqual(panel2.phase(), 'idle');
+  dom2.window.close();
 
   // 设置：保存超时与默认 agent。
   panel.openSettings();

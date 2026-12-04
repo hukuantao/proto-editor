@@ -32,6 +32,12 @@ assert.match(editor, /if \(!result\) historyRequest\(\{ cmd: 'history-apply', di
 // 页面重载会清掉画布上的预览，面板待确认状态随之失效。
 assert.match(editor, /function loadPreview\(restore\) \{\s*if \(aiPanel\) aiPanel\.resetPreview\(\);/);
 assert.match(editor, /window\.__peSaveForClose = async function \(\) \{\s*if \(!\(await aiGuard\('关闭窗口'\)\)\) return false;/);
+// 待确认的预览不进补丁栈（isDirty 为 false），但关闭窗口会丢弃它：上报给主进程的脏状态要把它算进去，
+// 面板进入/离开待确认时通过 host.pendingChanged 重新上报，否则页面干净时关闭窗口不会弹保存询问。
+assert.match(editor, /function notifyDirty\(dirty\) \{\s*if \(api\.notifyDirty\) api\.notifyDirty\(!!dirty \|\| !!\(aiPanel && aiPanel\.hasPending\(\)\)\);\s*\}/);
+assert.match(editor, /\$\('btn-save'\)\.disabled = !state\.path;\s*notifyDirty\(dirty\);/, 'refreshCounts 经 notifyDirty 上报');
+assert.match(editor, /pendingChanged: function \(\) \{ notifyDirty\(isDirty\(\)\); \}/, '面板待确认状态变化时重新上报脏状态');
+assert.ok(!/api\.notifyDirty\(dirty\)/.test(editor), '不再绕过 notifyDirty 直接上报');
 assert.match(editor, /if \(aiPanel\) aiPanel\.externalEdit\(\);/);
 assert.match(editor, /if \(aiPanel\) aiPanel\.setSelection\(state\.selected\);/);
 console.log('编辑器 AI 接线检查通过');

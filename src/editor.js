@@ -644,8 +644,12 @@
     $('btn-undo').disabled = state.undo.length === 0;
     $('btn-redo').disabled = state.redo.length === 0;
     $('btn-save').disabled = !state.path;
-    // 主进程据此决定关闭窗口时是否提醒；这里不弹窗，避免遮挡 webview 交互。
-    if (api.notifyDirty) api.notifyDirty(dirty);
+    notifyDirty(dirty);
+  }
+  // 主进程据此决定关闭窗口时是否提醒；这里不弹窗，避免遮挡 webview 交互。
+  // 待确认的 AI 预览不进补丁栈（isDirty 为 false），但关闭窗口会丢弃它，所以也算作未保存。
+  function notifyDirty(dirty) {
+    if (api.notifyDirty) api.notifyDirty(!!dirty || !!(aiPanel && aiPanel.hasPending()));
   }
 
   // 把当前生效的快捷键同步到界面提示（工具栏 title 与状态栏），不再写死 Ctrl+...。
@@ -2219,6 +2223,7 @@
         },
         discard: discardAiPreview,
         commit: commitAiBatch,
+        pendingChanged: function () { notifyDirty(isDirty()); },
         status: setStatus,
         showTab: function () { $('inspector-tab-ai').click(); }
       }

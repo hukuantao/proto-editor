@@ -8,7 +8,7 @@
   function create(options) {
     var doc = options.document, mount = options.mount, api = options.api, host = options.host, protocol = options.protocol;
     var state = { phase: 'idle', agents: [], settings: null, selection: null, history: [], requestId: '', startedAt: 0,
-      timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false };
+      timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false, sending: false };
     var seq = 0;
     function el(tag, cls, text) { var node = doc.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; }
     function button(id, text, cls) { var node = el('button', cls || '', text); node.type = 'button'; node.id = id; return node; }
@@ -54,7 +54,12 @@
       repreviewButton.hidden = state.phase !== 'stale';
       sendButton.disabled = state.phase === 'running' || !agentSelect.value || !(sel && sel.selector);
     }
-    function setPhase(phase) { state.phase = phase; if (phase !== 'running') stopTimer(); render(); }
+    function setPhase(phase) {
+      var hadPending = state.phase === 'pending';
+      state.phase = phase; if (phase !== 'running') stopTimer(); render();
+      // 进入或离开「待确认」时通知宿主：预览不进补丁栈，关闭窗口的脏状态需要把它算进去。
+      if (hadPending !== (phase === 'pending') && typeof host.pendingChanged === 'function') host.pendingChanged();
+    }
     function startTimer() {
       stopTimer();
       var label = agentLabel(agentSelect.value);
@@ -94,15 +99,26 @@
 
     async function run(retryError) {
       var prompt = protocol.buildPrompt({ mode: 'edit', instruction: state.instruction, context: state.context, history: state.history, retryError: retryError });
+      var previousId = state.requestId;
       var response = await api.run({ agent: agentSelect.value, mode: 'edit', prompt: prompt });
-      if (!response || !response.ok) { addLog('error', (response && response.error) || 'AI 请求未能启动'); setPhase('idle'); return false; }
+      if (!response || !response.ok) {
+        addLog('error', (response && response.error) || 'AI 请求未能启动');
+        // 等待期间若另一次 run 已启动成功（requestId 已变），不能把它的 running 覆盖成 idle，否则它的结果会被丢弃。
+        if (state.requestId === previousId) setPhase('idle');
+        return false;
+      }
       state.requestId = response.requestId; state.startedAt = Date.now();
       setPhase('running'); startTimer();
       return true;
     }
+    // 发送入口：同一时刻只处理一次，避免双击或 Enter 加点击造成两次 api.run。
     async function send(text) {
       var instruction = String(text == null ? input.value : text).trim();
-      if (!instruction || state.phase === 'running' || state.busy) return false;
+      if (!instruction || state.phase === 'running' || state.busy || state.sending) return false;
+      state.sending = true;
+      try { return await sendNow(instruction, text); } finally { state.sending = false; }
+    }
+    async function sendNow(instruction, text) {
       var sel = state.selection;
       if (!sel || !sel.selector) { host.status('请先在画布中选择元件'); return false; }
       if (!agentSelect.value) { host.status('没有可用的 agent，请先安装 Claude Code 或 Codex'); return false; }
