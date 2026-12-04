@@ -1,5 +1,7 @@
 'use strict';
 /* 测试用假 agent：读取 stdin 提示词，按其中的 FAKE_MODE 标记输出 Claude Code 格式的事件流。 */
+// 探测可用性时主进程以 --version 启动且不关闭 stdin，必须立即应答，否则要等 5 秒超时才被判为不可用。
+if (process.argv.includes('--version')) { process.stdout.write('fake-agent 0.0.0\n'); process.exit(0); }
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', chunk => { input += chunk; });
