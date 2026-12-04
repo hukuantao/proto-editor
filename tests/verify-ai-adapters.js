@@ -14,9 +14,16 @@ function terminal(events) { return events.filter(e => e.type !== 'progress'); }
 const schema = { type: 'object' };
 const claudeArgs = claude.buildArgs({ schema, schemaFile: '', workDir: 'W' });
 assert.deepStrictEqual(claudeArgs, ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '',
-  '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands', '--no-session-persistence',
+  '--strict-mcp-config', '--setting-sources', 'user,project', '--settings', '{"disableAllHooks":true}',
+  '--disable-slash-commands', '--no-session-persistence',
   '--json-schema', '{"type":"object"}']);
 assert.ok(!claudeArgs.includes('--bare'), '不能使用 --bare：它不读取 OAuth 登录');
+// 回归：必须加载用户级设置（凭据在 ~/.claude/settings.json 的 env 里），且同时禁用 hooks，不得回退到 project 单源。
+const sources = claudeArgs[claudeArgs.indexOf('--setting-sources') + 1];
+assert.ok(sources.split(',').includes('user'), '设置来源必须包含 user，否则丢失 settings.json 里配置的凭据');
+assert.notStrictEqual(sources, 'project', '不能回退为仅 project 设置来源');
+assert.deepStrictEqual(JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]), { disableAllHooks: true }, '加载用户设置时必须禁用 hooks');
+assert.strictEqual(claudeArgs[claudeArgs.indexOf('--tools') + 1], '', '内置工具必须全部禁用');
 assert.strictEqual(claude.needsSchemaFile, false);
 assert.deepStrictEqual(codex.buildArgs({ schema, schemaFile: 'S.json', workDir: 'W' }),
   ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-schema', 'S.json', '-C', 'W', '-']);

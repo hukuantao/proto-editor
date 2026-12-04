@@ -1,12 +1,16 @@
 'use strict';
-/* Claude Code 无头调用：禁用内置工具和 MCP、不加载用户 hooks/插件，按 stream-json 事件解析结果。 */
+/* Claude Code 无头调用：禁用内置工具和 MCP，按 stream-json 事件解析结果。
+ * 设置来源必须包含 user：用户在 ~/.claude/settings.json 的 env 里配置的凭据（第三方网关的 token / base url）
+ * 只有加载用户级设置才能生效，否则会报「Not logged in」。加载用户设置的同时用 disableAllHooks 关闭
+ * 用户和插件的 hooks，避免它们在无头调用里执行；也不能用 --bare，它不读取 OAuth 登录。 */
 exports.id = 'claude';
 exports.label = 'Claude Code';
 exports.command = 'claude';
 exports.needsSchemaFile = false;
 exports.buildArgs = function (options) {
   return ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '',
-    '--strict-mcp-config', '--setting-sources', 'project', '--disable-slash-commands', '--no-session-persistence',
+    '--strict-mcp-config', '--setting-sources', 'user,project', '--settings', '{"disableAllHooks":true}',
+    '--disable-slash-commands', '--no-session-persistence',
     '--json-schema', JSON.stringify(options.schema)];
 };
 function authLike(text) { return /not logged in|\/login|authentication[ _](failed|required|error)|unauthori[sz]ed|invalid api key/i.test(String(text || '')); }
