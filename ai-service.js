@@ -223,7 +223,7 @@ module.exports = function (ipcMain, options) {
     const result = await options.dialog.showMessageBox(options.getWindow && options.getWindow(), {
       type: 'info', buttons: ['继续', '取消'], defaultId: 0, cancelId: 1, noLink: true,
       message: 'AI 助手会把所选元件的 HTML 和页面概要发送给所选 agent 的服务商处理',
-      detail: 'agent 使用你在本机已登录的账号。确认后不再提示。' });
+      detail: 'Claude Code：内置工具和 MCP 全部禁用。\nCodex：只启用只读沙箱，限制写入，但仍可能读取本机文件，并可能加载你的全局配置。\nagent 使用你在本机已登录的账号。确认后不再提示。' });
     if (result.response !== 0) return false;
     saveSettings({ privacyAcknowledged: true });
     return true;

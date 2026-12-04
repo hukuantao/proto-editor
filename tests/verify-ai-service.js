@@ -89,8 +89,13 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
   // 隐私同意不能经渲染层 IPC 直接写入；只有确认对话框选择「继续」才记录。
   assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { privacyAcknowledged: true })).ok, true);
   assert.strictEqual((await s.handlers['ai-get-settings']('trusted')).privacyAcknowledged, false, '渲染层不能经 ai-save-settings 绕过隐私确认');
-  const consent = makeService({ dialog: { showMessageBox: async () => ({ response: 0 }) } });
+  let privacyDialog = null;
+  const consent = makeService({ dialog: { showMessageBox: async (win, dialogOptions) => { privacyDialog = dialogOptions; return { response: 0 }; } } });
   assert.strictEqual(await consent.handlers['ai-confirm-privacy']('trusted'), true);
+  // 弹窗如实区分两个 agent 的隔离强度：Claude Code 工具全禁用；Codex 只有只读沙箱（仍可能读文件、加载全局配置）。
+  assert.match(privacyDialog.detail, /Claude Code：内置工具和 MCP 全部禁用/);
+  assert.match(privacyDialog.detail, /Codex：只启用只读沙箱.*仍可能读取本机文件.*全局配置/);
+  assert.doesNotMatch(privacyDialog.detail, /Codex[^\n]*全部禁用/, '不能把 Codex 也说成全部禁用');
   assert.strictEqual((await consent.handlers['ai-get-settings']('trusted')).privacyAcknowledged, true, '确认「继续」后记录同意');
 
   // 没有覆盖时走解析器；解析失败报告未安装。
