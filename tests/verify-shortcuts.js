@@ -101,14 +101,16 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 (async function runMainTests() {
   await tick(); // 等 app.whenReady().then(createWindow) 建好初始菜单
 
-  eq(main.SHORTCUT_ACTIONS.length, 20, '共 20 个可配置项');
+  eq(main.SHORTCUT_ACTIONS.length, 22, '共 22 个可配置项');
+  ok(main.SHORTCUT_ACTIONS.some(a => a.action === 'ai-quick' && a.default === 'CmdOrCtrl+K'), 'AI 快捷输入默认 Ctrl+K');
+  ok(main.SHORTCUT_ACTIONS.some(a => a.action === 'ai-settings' && a.default === ''), 'AI 设置无默认快捷键');
   const defaults = main.defaultShortcuts();
   eq(defaults.open, 'CmdOrCtrl+O', '打开默认值');
   eq(defaults.help, 'F1', '帮助默认值');
   eq(defaults['mode-interact'], 'CmdOrCtrl+I', '交互模式默认值');
 
   const meta = await handlers['get-shortcuts']();
-  ok(meta.ok && meta.actions.length === 20, 'get-shortcuts 返回完整动作表');
+  ok(meta.ok && meta.actions.length === 22, 'get-shortcuts 返回完整动作表');
   const settingsMenu = findMenu(lastTemplate, '设置');
   ok(!!settingsMenu, '菜单中出现顶层设置菜单');
   ok(!!findItem(settingsMenu, '快捷键设置…'), '快捷键设置项在设置菜单中');
@@ -210,27 +212,28 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   menuHandler('shortcut-settings');
   await tick();
   eq(mask.hidden, false, '菜单动作打开设置窗口');
-  eq(list.children.length, 20, '设置窗口列出 20 行');
+  eq(list.children.length, 22, '设置窗口列出 22 行');
   ok(list.textContent.includes('切换到交互模式'), '列表含交互模式说明');
 
   const firstRecord = list.querySelector('button.shortcut-record[data-action="open"]');
   click(firstRecord);
   eq(captured[captured.length - 1], true, '录制开始抑制原生菜单');
-  press('k', { ctrlKey: true });
-  eq(list.querySelector('.shortcut-key').textContent, 'Ctrl+K', '录制结果写入草稿并展示');
+  // 录制键避开已被 AI 快捷输入占用的 Ctrl+K
+  press('j', { ctrlKey: true });
+  eq(list.querySelector('.shortcut-key').textContent, 'Ctrl+J', '录制结果写入草稿并展示');
   ok(doc.getElementById('shortcut-msg').textContent.includes('已录制'), '录制成功有中文反馈');
   eq(captured[captured.length - 1], false, '录制结束恢复原生菜单');
 
   click(doc.getElementById('btn-shortcut-save'));
   await tick();
-  eq(savedPayload.open, 'CmdOrCtrl+K', '保存 payload 使用规范化组合');
+  eq(savedPayload.open, 'CmdOrCtrl+J', '保存 payload 使用规范化组合');
   eq(mask.hidden, true, '保存成功后关闭窗口');
 
-  // 冲突提示：把「保存并覆盖」也录成 Ctrl+K 应被拒绝。
+  // 冲突提示：把「保存并覆盖」也录成 Ctrl+J 应被拒绝。
   menuHandler('shortcut-settings');
   await tick();
   click(list.querySelector('button.shortcut-record[data-action="save"]'));
-  press('k', { ctrlKey: true });
+  press('j', { ctrlKey: true });
   ok(doc.getElementById('shortcut-msg').textContent.includes('已被'), '界面拒绝重复绑定');
   press('Escape');
   ok(doc.getElementById('shortcut-msg').textContent.includes('已取消录制'), '录制中 Esc 只取消录制');

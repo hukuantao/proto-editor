@@ -170,6 +170,8 @@ const SHORTCUT_ACTIONS = [
   { action: 'cancel-place', label: '取消放置', default: 'Esc', description: '退出组件放置状态' },
   { action: 'help', label: '快捷键说明', default: 'F1', description: '打开快捷键速查' },
   { action: 'shortcut-settings', label: '快捷键设置…', default: '', description: '打开快捷键设置窗口' },
+  { action: 'ai-quick', label: 'AI 修改所选元件…', default: 'CmdOrCtrl+K', description: '打开 AI 快捷输入框，修改当前选中的元件' },
+  { action: 'ai-settings', label: 'AI 助手设置…', default: '', description: '选择默认 agent 和超时时间' },
   { action: 'default-browser', label: '改用系统默认浏览器', default: '', description: '清除已指定的预览浏览器' }
 ];
 const ACTION_LABELS = {};
@@ -362,7 +364,9 @@ function menuTemplate(map, suppress) {
         item('重做', 'redo', 'CmdOrCtrl+Y'),
         sep(),
         item('删除所选元素', 'delete', 'Delete'),
-        item('取消放置', 'cancel-place', 'Esc')
+        item('取消放置', 'cancel-place', 'Esc'),
+        sep(),
+        item('AI 修改所选元件…', 'ai-quick', 'CmdOrCtrl+K')
       ]
     },
     {
@@ -384,6 +388,7 @@ function menuTemplate(map, suppress) {
       label: '设置',
       submenu: [
         item('快捷键设置…', 'shortcut-settings'),
+        item('AI 助手…', 'ai-settings'),
         sep(),
         item('指定浏览器…', 'pick-browser', 'CmdOrCtrl+Shift+P'),
         item('改用系统默认浏览器', 'default-browser')

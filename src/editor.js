@@ -2177,6 +2177,8 @@
     'pick-browser': doPickBrowser,
     'default-browser': doUseDefaultBrowser,
     'shortcut-settings': function () { openShortcutSettings(); },
+    'ai-quick': function () { if (aiPanel) aiPanel.openQuick(); else setStatus('AI 助手暂不可用'); },
+    'ai-settings': function () { if (aiPanel) { $('inspector-tab-ai').click(); aiPanel.openSettings(); } else setStatus('AI 助手暂不可用'); },
     'cancel-place': function () { send({ cmd: 'escape' }); },
     'delete': function () { send({ cmd: 'delete' }); },
     help: function () {
