@@ -198,6 +198,11 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   win.eval(fs.readFileSync(path.join(__dirname, '..', 'src', 'component-library.js'), 'utf8'));
   ok(!!win.PEShortcuts, '页面可用 PEShortcuts');
   win.eval(fs.readFileSync(path.join(__dirname, '..', 'src', 'editor.js'), 'utf8'));
+  const interact = win.document.getElementById('btn-mode-interact');
+  menuHandler('mode-interact');
+  eq(interact.getAttribute('aria-pressed'), 'true', 'Ctrl+I 对应的菜单动作进入交互模式');
+  menuHandler('mode-interact');
+  eq(win.document.getElementById('btn-mode-edit').getAttribute('aria-pressed'), 'true', '再次触发 Ctrl+I 对应的菜单动作切回编辑');
   await tick();
 
   const doc = win.document;

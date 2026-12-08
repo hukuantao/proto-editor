@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 module.exports = function (ipcMain, dependencies) {
   let active = '';
-  function allowedName(name) { return /\.html$/i.test(name) && !/^\.pe-preview-/i.test(name); }
+  function allowedName(name) { return /\.html?$/i.test(name) && !/^\.pe-preview-/i.test(name); }
   function samePath(a, b) { return dependencies.pathKey(a) === dependencies.pathKey(b); }
   function sourceDirectory(source) {
     if (typeof source !== 'string' || !active || !samePath(source, active)) throw new Error('当前原型已变化，请重试');

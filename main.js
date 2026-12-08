@@ -594,20 +594,78 @@ function exportDirs() {
   return list;
 }
 
+function removeIncompleteSave(file) {
+  try { fs.unlinkSync(file); }
+  catch (e) {
+    if (e.code !== 'ENOENT') logLine('清理未完成的保存文件失败: ' + file + ' ' + e.code + ' ' + e.message);
+  }
+}
+
+function writeNewSave(file, content) {
+  // 排他打开后才拥有该文件，避免在重名时清理掉别人的文件。
+  const fd = fs.openSync(file, 'wx');
+  let failure;
+  try {
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+  } catch (e) { failure = e; }
+  try { fs.closeSync(fd); }
+  catch (e) {
+    if (failure) logLine('关闭未完成的保存文件失败: ' + file + ' ' + e.code + ' ' + e.message);
+    else failure = e;
+  }
+  if (failure) {
+    removeIncompleteSave(file);
+    throw failure;
+  }
+}
+
+function replaceSavedCopy(target, content) {
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  const temporary = path.join(dir, '.pe-save-' + crypto.randomUUID() + '.tmp');
+  writeNewSave(temporary, content);
+  try {
+    // 临时文件已完整写入并关闭。直接同目录替换，保留替换失败时的原目标。
+    fs.renameSync(temporary, target);
+  } catch (e) {
+    removeIncompleteSave(temporary);
+    throw e;
+  }
+}
+
 // 按候选顺序把内容写到第一个写得进去的位置，返回实际落点。
-function writeExported(fileName, content) {
+function writeExported(fileName, content, writeFlag) {
   const base = path.basename(fileName || '') || 'prototype.html';
   const failures = [];
   const dirs = exportDirs();
-  for (let i = 0; i < dirs.length; i++) {
-    const dir = dirs[i];
+  const occupiedDirs = [];
+  for (const dir of dirs) {
     const target = path.join(dir, base);
     try {
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(target, content, 'utf8');
+      if (writeFlag === 'wx') writeNewSave(target, content);
+      else fs.writeFileSync(target, content, 'utf8');
       return { ok: true, target, failures: failures.join('; ') };
     } catch (e) {
       failures.push(target + ' → ' + ((e && e.code) || '') + ' ' + ((e && e.message) || e));
+      if (writeFlag === 'wx' && e.code === 'EEXIST' && e.path === target) occupiedDirs.push(dir);
+    }
+  }
+  const { name, ext } = path.parse(base);
+  const stem = Buffer.byteLength(name) > 200 ? Array.from(name).slice(0, 50).join('') : name;
+  // 各目录的原名都已尝试，再为有同名文件的目录生成新文件名。
+  for (const dir of occupiedDirs) {
+    while (true) {
+      const target = path.join(dir, stem + '-' + crypto.randomUUID() + ext);
+      try {
+        writeNewSave(target, content);
+        return { ok: true, target, failures: failures.join('; ') };
+      } catch (e) {
+        if (e.code === 'EEXIST' && e.path === target) continue;
+        failures.push(target + ' → ' + ((e && e.code) || '') + ' ' + ((e && e.message) || e));
+        break;
+      }
     }
   }
   return { ok: false, target: null, failures: failures.join('; ') };
@@ -767,6 +825,27 @@ ipcMain.handle('restore-original', async (event, payload) => {
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });
 
+function isCurrentSaveTarget(source, target) {
+  if (previewPathKey(source) === previewPathKey(target)) return true;
+  try {
+    // 文件真实路径可识别 junction、符号链接和 Windows 的扩展路径。
+    if (previewPathKey(fs.realpathSync.native(source)) === previewPathKey(fs.realpathSync.native(target))) return true;
+  } catch (e) {
+    // 文件已被移除或无法读取时，仍可用真实父目录识别同一个目录项。
+    try {
+      const sourceEntry = path.join(fs.realpathSync.native(path.dirname(source)), path.basename(source));
+      const targetEntry = path.join(fs.realpathSync.native(path.dirname(target)), path.basename(target));
+      if (previewPathKey(sourceEntry) === previewPathKey(targetEntry)) return true;
+    } catch (parentError) { /* 原目录不可访问时仍允许另存副本。 */ }
+  }
+  try {
+    // rename 会替换所选目录项。硬链接路径虽不同，也应保留指向当前文件的目录项。
+    const current = fs.statSync(source, { bigint: true });
+    const destination = fs.statSync(target, { bigint: true });
+    return current.ino !== 0n && current.dev === destination.dev && current.ino === destination.ino;
+  } catch (e) { return false; }
+}
+
 // 原文件写不进去时的出路：另存到用户选定的位置。
 ipcMain.handle('save-file-as', async (event, payload) => {
   const { path: filePath, patches, clean: memClean, revision } = payload || {};
@@ -778,7 +857,7 @@ ipcMain.handle('save-file-as', async (event, payload) => {
   if (r.canceled || !r.filePath) return null;
   try {
     const target = r.filePath;
-    if (revision && filePath && path.resolve(target).toLowerCase() === path.resolve(filePath).toLowerCase()) {
+    if (revision && filePath && isCurrentSaveTarget(filePath, target)) {
       return { ok: false, error: '另存为请选择与当前文件不同的位置。' };
     }
     // 目标可能是新文件：优先沿用内存里的干净内容，读不到原文件时就地重建。
@@ -802,11 +881,10 @@ ipcMain.handle('save-file-as', async (event, payload) => {
     const out = compose(clean, patches || []);
     let finalTarget = target;
     try {
-      fs.mkdirSync(path.dirname(finalTarget), { recursive: true });
-      fs.writeFileSync(finalTarget, out, 'utf8');
+      replaceSavedCopy(finalTarget, out);
     } catch (e) {
-      if (revision) throw e;
-      const moved = writeExported(path.basename(target) || 'prototype.html', out);
+      // 用户选择的是另一个位置，备用写入只能新建，避免覆盖未确认的既有文件。
+      const moved = writeExported(path.basename(target), out, 'wx');
       if (!moved.ok) {
         logLine('save-file-as 备用位置也全部失败: ' + moved.failures);
         throw e;

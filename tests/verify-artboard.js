@@ -11,7 +11,7 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
   var win = dom.window;
   var doc = win.document;
   var file = 'F:/one.html';
-  var actualZoom = 1;
+  var guestZoom = 1;
   win.pe = {
     getRuntime: async function () { return {}; },
     openFile: async function () { return { path: file, clean: '<body></body>', patches: [], revision: '1' }; },
@@ -28,7 +28,7 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
   var stage = view.parentElement;
   view.executeJavaScript = function () { return Promise.resolve(); };
   view.send = function () {};
-  view.setZoomFactor = function (zoom) { actualZoom = zoom; };
+  view.setZoomFactor = function (zoom) { guestZoom = zoom; };
 
   function element(id) {
     var result = doc.getElementById(id);
@@ -43,10 +43,17 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
   function click(id, count) {
     for (var i = 0; i < (count || 1); i++) element(id).click();
   }
+  function actualZoom() {
+    var transform = /^scale\(([^)]+)\)$/.exec(view.style.transform);
+    assert.ok(transform, '固定画板设置显示缩放');
+    return Number(transform[1]);
+  }
   function verifySize(width, height) {
-    // 画板容器决定 webview 的显示尺寸，客体内容使用相同缩放比。
-    assert.ok(Math.abs(parseFloat(stage.style.width) - width * actualZoom) < 0.01, '画板显示宽度');
-    assert.ok(Math.abs(parseFloat(stage.style.height) - height * actualZoom) < 0.01, '画板显示高度');
+    assert.strictEqual(guestZoom, 1, '固定画板的客体缩放保持 100%');
+    assert.strictEqual(view.style.width, width + 'px', '客体视口宽度');
+    assert.strictEqual(view.style.height, height + 'px', '客体视口高度');
+    assert.ok(Math.abs(parseFloat(stage.style.width) - width * actualZoom()) < 0.01, '画板显示宽度');
+    assert.ok(Math.abs(parseFloat(stage.style.height) - height * actualZoom()) < 0.01, '画板显示高度');
   }
   async function open() {
     click('btn-open');
@@ -67,13 +74,13 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
 
     // 使用工具栏触及缩放上下限，并核对尺寸和缩放同步变化。
     click('btn-zoom-out', 100);
-    assert.strictEqual(actualZoom, 0.25, '缩放下限为 25%');
+    assert.strictEqual(actualZoom(), 0.25, '缩放下限为 25%');
     verifySize(375, 812);
     click('btn-zoom-in', 100);
-    assert.strictEqual(actualZoom, 4, '缩放上限为 400%');
+    assert.strictEqual(actualZoom(), 4, '缩放上限为 400%');
     verifySize(375, 812);
     click('btn-zoom-reset');
-    assert.strictEqual(actualZoom, 1, '复位为 100%');
+    assert.strictEqual(actualZoom(), 1, '复位为 100%');
     verifySize(375, 812);
 
     // webview 转发的 Ctrl + 滚轮使用相同缩放入口。
@@ -81,7 +88,7 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
     zoomEvent.channel = 'pe-zoom';
     zoomEvent.args = ['out', token];
     view.dispatchEvent(zoomEvent);
-    assert.ok(actualZoom < 1, '客体转发的缩小事件应调整缩放');
+    assert.ok(actualZoom() < 1, '客体转发的缩小事件应调整缩放');
     verifySize(375, 812);
     click('btn-zoom-reset');
 
@@ -89,7 +96,7 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
     click('btn-mode-pan');
     var panLayer = doc.querySelector('.pan-layer');
     panLayer.dispatchEvent(new win.WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -1 }));
-    assert.ok(actualZoom > 1, '平移覆盖层的 Ctrl 滚轮应调整缩放');
+    assert.ok(actualZoom() > 1, '平移覆盖层的 Ctrl 滚轮应调整缩放');
     click('btn-zoom-reset');
     panLayer.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
     win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 60, clientY: 50 }));
@@ -107,7 +114,7 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
     change('artboard-size', '1920x1080');
     verifySize(1920, 1080);
     click('btn-zoom-fit');
-    assert.strictEqual(actualZoom, 0.5, '按可视区适应 1920×1080');
+    assert.strictEqual(actualZoom(), 0.5, '按可视区适应 1920×1080');
     verifySize(1920, 1080);
 
     file = 'F:/one.html';
@@ -151,6 +158,10 @@ var wait = function () { return new Promise(function (resolve) { setTimeout(reso
     change('artboard-size', 'free');
     assert.ok(!stage.style.width || stage.style.width === '100%', '自由尺寸恢复占满画布');
     assert.ok(!stage.style.height || stage.style.height === '100%', '自由尺寸恢复占满画布');
+    assert.strictEqual(view.style.width, '', '自由尺寸恢复自适应客体宽度');
+    assert.strictEqual(view.style.height, '', '自由尺寸恢复自适应客体高度');
+    assert.strictEqual(view.style.transform, '', '自由尺寸清除固定画板显示缩放');
+    assert.strictEqual(guestZoom, 0.5, '自由尺寸仍使用原生客体缩放');
     console.log('画板尺寸、缩放及按原型路径恢复检查通过');
   } finally {
     win.close();

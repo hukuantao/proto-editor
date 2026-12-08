@@ -1123,7 +1123,6 @@
       if (contextMenu) contextMenu.hide();
     } else if (ch === 'pe-select') {
       showSelection(d);
-      if (aiPanel) aiPanel.setSelection(state.selected);
     } else if (ch === 'pe-ancestors' && state.selected && d && d.selector === state.selected.selector) {
       state.selected.ancestors = d.ancestors;
       renderBreadcrumb(state.selected);
@@ -1188,6 +1187,7 @@
       setStatus('请重新修改未保存的属性');
     }
     state.selected = info;
+    if (aiPanel) aiPanel.setSelection(state.selected);
     ['prop-left', 'prop-top', 'prop-width', 'prop-height', 'prop-font-size', 'prop-font-family', 'prop-font-color'].forEach(function (id) { fieldError($(id), ''); });
     $('batch-style-hint').hidden = !info || !(info.selectionCount > 1);
     $('no-selection').hidden = !!info;
@@ -1534,14 +1534,34 @@
   }
   function renderArtboard() {
     var dimensions = artboardPresets[artboard.size] || [artboard.width, artboard.height];
-    // 宿主的物理显示尺寸随缩放变化，客户页的 CSS 视口保持设计尺寸。
-    stage.style.width = artboard.size === 'free' ? '100%' : (dimensions[0] * state.zoom) + 'px';
-    stage.style.height = artboard.size === 'free' ? '100%' : (dimensions[1] * state.zoom) + 'px';
+    var fixed = artboard.size !== 'free';
+    var layoutZoom = 1, pixelRatio = window.devicePixelRatio;
+    // 最多尝试到 100 倍以覆盖整百分比 DPI，用 Chromium 的单精度比较判断整像素。
+    if (fixed && !Number.isInteger(pixelRatio)) {
+      for (var factor = 1; factor <= 100; factor++) {
+        if (dimensions.every(function (size) {
+          var scaledSize = size * factor;
+          return Math.fround(Math.round(scaledSize * pixelRatio) / scaledSize) === Math.fround(pixelRatio);
+        })) {
+          layoutZoom = factor;
+          break;
+        }
+      }
+    }
+    stage.style.width = fixed ? (dimensions[0] * state.zoom) + 'px' : '100%';
+    stage.style.height = fixed ? (dimensions[1] * state.zoom) + 'px' : '100%';
+    // CSS zoom 同时调整 webview 布局与访客的像素比例，合成缩放只影响显示尺寸。
+    wv.style.width = fixed ? dimensions[0] + 'px' : '';
+    wv.style.height = fixed ? dimensions[1] + 'px' : '';
+    wv.style.zoom = layoutZoom === 1 ? '' : String(layoutZoom);
+    wv.style.transform = fixed ? 'scale(' + (state.zoom / layoutZoom) + ')' : '';
+    wv.style.transformOrigin = fixed ? 'top left' : '';
+    return fixed ? 1 : state.zoom;
   }
   function applyZoom() {
-    renderArtboard();
+    var guestZoom = renderArtboard();
     // 切换文件时 webview 可能尚未就绪，dom-ready 后会重新设置。
-    try { if (wv.setZoomFactor) wv.setZoomFactor(state.zoom); }
+    try { if (wv.setZoomFactor) wv.setZoomFactor(guestZoom); }
     catch (e) { if (state.path && !/attached|ready|initialized/i.test(String(e.message))) setStatus('画布缩放失败：' + e.message); }
     $('btn-zoom-reset').textContent = Math.round(state.zoom * 100) + '%';
   }
@@ -1573,6 +1593,7 @@
     });
   });
   wv.addEventListener('dom-ready', applyZoom);
+  window.addEventListener('resize', function () { if (artboard.size !== 'free') applyZoom(); });
   $('btn-zoom-in').addEventListener('click', zoomIn);
   $('btn-zoom-out').addEventListener('click', zoomOut);
   $('btn-zoom-reset').addEventListener('click', zoomReset);
@@ -2171,11 +2192,10 @@
     'zoom-reset': zoomReset,
     'mode-edit': function () { setMode('edit'); },
     'mode-pan': function () { setMode('pan'); },
-    'mode-interact': function () { setMode('interact'); },
     // Ctrl+E 在编辑/平移之间切换；若当前在交互模式，则直接回到编辑，保证能"切回去"。
     'toggle-mode': function () { setMode(mode === 'edit' ? 'pan' : 'edit'); },
     // Ctrl+I 在编辑/交互之间切换，方便反复"编辑→点按钮验证→再编辑"。
-    'toggle-interact': function () { setMode(mode === 'interact' ? 'edit' : 'interact'); },
+    'mode-interact': function () { setMode(mode === 'interact' ? 'edit' : 'interact'); },
     'toggle-library': toggleLibrary,
     preview: doPreview,
     'pick-browser': doPickBrowser,

@@ -2,8 +2,9 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const Module = require('module');
-const dir = path.join(__dirname, '..', '.tmp', 'refresh-check');
-fs.mkdirSync(dir, { recursive: true });
+const tempRoot = path.join(__dirname, '..', '.tmp');
+fs.mkdirSync(tempRoot, { recursive: true });
+const dir = fs.mkdtempSync(path.join(tempRoot, 'refresh-check-'));
 const file = path.join(dir, 'case.html');
 fs.writeFileSync(file, '<html><body>原始</body></html>');
 const handlers = {};
@@ -34,6 +35,26 @@ Module._load = load;
   const copy = await handlers['save-file-as'](null, { path: file, clean: opened.clean, patches: [], revision: opened.revision });
   assert(copy.ok && fs.readFileSync(target, 'utf8').includes('原始'), 'copy preserves editor version');
   assert(fs.readFileSync(file, 'utf8').includes('外部变更'), 'external version remains intact');
+  target = path.join(dir, 'protected', path.basename(file));
+  const installExport = path.join(__dirname, '..', 'exports', path.basename(target));
+  const existingExport = path.join(dir, 'exports', path.basename(target));
+  fs.mkdirSync(path.dirname(existingExport), { recursive: true });
+  fs.writeFileSync(existingExport, '既有副本');
+  const mkdir = fs.mkdirSync;
+  fs.mkdirSync = function (filename, ...args) {
+    if (filename === path.dirname(target) || filename === path.dirname(installExport)) {
+      const error = new Error('denied'); error.code = 'EACCES'; throw error;
+    }
+    return mkdir.call(this, filename, ...args);
+  };
+  try {
+    const fallback = await handlers['save-file-as'](null, { path: file, clean: opened.clean, patches: [], revision: opened.revision });
+    assert(fallback.ok, '目标不可写时，带版本号的另存为仍应保存到备用位置');
+    assert.strictEqual(fallback.path, path.join(dir, 'proto-editor-exports', path.basename(target)));
+    assert(fs.readFileSync(fallback.path, 'utf8').includes('原始'), '备用位置保留当前编辑版本');
+    assert.strictEqual(fs.readFileSync(existingExport, 'utf8'), '既有副本', '备用写入不覆盖既有副本');
+    assert(fs.readFileSync(file, 'utf8').includes('外部变更'), '备用写入保留原文件');
+  } finally { fs.mkdirSync = mkdir; }
   const originalRead = fs.readFileSync;
   fs.readFileSync = function (p, ...args) { if (p === file) { const e = new Error('denied'); e.code = 'EACCES'; throw e; } return originalRead.call(this, p, ...args); };
   const unreadable = await handlers['save-file'](null, { path: file, clean: opened.clean, patches: [], revision: opened.revision });

@@ -9,14 +9,17 @@ const root = path.resolve(__dirname, '../..');
 const tmp = path.join(root, '.tmp'); fs.mkdirSync(tmp, { recursive: true });
 const workDir = fs.mkdtempSync(path.join(tmp, 'ai-flow-electron-'));
 const prototype = path.join(workDir, 'prototype.html');
+const second = path.join(workDir, 'second.html');
 fs.writeFileSync(prototype, '<!doctype html><html><head><style>#btn{padding:8px}</style></head><body><button id="btn">提交</button><p id="tip">提示</p></body></html>');
+fs.writeFileSync(second, '<!doctype html><html><body><button id="replacement">另一个文档</button></body></html>');
+let selectedFile = prototype;
 const nodePath = childProcess.execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim();
 process.env.PE_AI_AGENT_OVERRIDE = JSON.stringify({ command: nodePath, args: [path.join(root, 'tests', 'fixtures', 'fake-agent.js')] });
 app.setPath('userData', workDir);
 const getPath = app.getPath.bind(app);
 app.getPath = function (name) { return ['userData', 'documents', 'temp'].includes(name) ? workDir : getPath(name); };
 fs.writeFileSync(path.join(workDir, 'ai-settings.json'), JSON.stringify({ defaultAgent: 'claude', timeoutMs: 30000, wholePageTimeoutMs: 600000, privacyAcknowledged: true }));
-dialog.showOpenDialog = async function () { return { canceled: false, filePaths: [prototype] }; };
+dialog.showOpenDialog = async function () { return { canceled: false, filePaths: [selectedFile] }; };
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 async function waitFor(label, predicate, tries) {
   for (let attempt = 0; attempt < (tries || 150); attempt++) {
@@ -63,6 +66,13 @@ app.whenReady().then(async function () {
   assert.ok(!fs.existsSync(aiWork) || fs.readdirSync(aiWork).length === 0, 'AI 工作目录已清理');
   await run('document.querySelector("#btn-refresh").click()');
   await waitFor('刷新后保留', async () => guest() && await guest().executeJavaScript('document.querySelector("#btn").style.getPropertyValue("border-radius")') === '12px');
+  await guest().executeJavaScript('document.querySelector("#btn").click()');
+  await waitFor('切换前的 AI 选区', () => run('document.querySelector("#ai-target").textContent.startsWith("目标：")'));
+  selectedFile = second;
+  await run('document.querySelector("#btn-open").click()');
+  await waitFor('新文档预览', async () => guest() && await guest().executeJavaScript('!!document.querySelector("#replacement")'));
+  assert.strictEqual(await run('document.querySelector("#ai-target").textContent'), '请先在画布中选择元件', '切换文档后清空 AI 选区');
+  assert.strictEqual(await run('document.querySelector("#ai-send").disabled'), true, '新文档尚未选中元件');
   console.log('AI 预览、放弃、应用、撤销重做、保存刷新的 Electron 流程通过');
   app.exit(0);
 }).catch(function (error) { console.error(error.stack || error); app.exit(1); });
