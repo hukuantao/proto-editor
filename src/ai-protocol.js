@@ -55,10 +55,24 @@
     return parts.join('\n\n');
   }
 
+  // API 模型常把 JSON 包在代码块里，或在前后夹杂说明文字：依次尝试原文、第一个代码块、第一个 { 到最后一个 }。
+  function extractJson(text) {
+    var candidates = [text];
+    var fence = /`{3}(?:json)?[ \t]*\r?\n?([\s\S]*?)`{3}/i.exec(text);
+    if (fence) candidates.push(fence[1]);
+    var start = text.indexOf('{'), end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) candidates.push(text.slice(start, end + 1));
+    for (var i = 0; i < candidates.length; i++) {
+      try { return { ok: true, value: JSON.parse(candidates[i]) }; } catch (e) { /* 尝试下一种。 */ }
+    }
+    return { ok: false };
+  }
   function parseResult(mode, data) {
     var value = data;
     if (typeof value === 'string') {
-      try { value = JSON.parse(value); } catch (e) { return { ok: false, error: '输出不是有效的 JSON' }; }
+      var extracted = extractJson(value);
+      if (!extracted.ok) return { ok: false, error: '输出不是有效的 JSON' };
+      value = extracted.value;
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: '输出应为 JSON 对象' };
     if (typeof value.message !== 'string') return { ok: false, error: '缺少 message 字段' };
