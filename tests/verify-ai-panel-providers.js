@@ -90,5 +90,31 @@ const stylePatch = { op: 'style', ref: 'r1', value: null, css: [{ property: 'col
   assert.strictEqual(t.doc.getElementById('ai-agent').value, '');
   assert.strictEqual(t.doc.getElementById('ai-send').disabled, true);
   assert.strictEqual(t.doc.getElementById('ai-agent').options[0].textContent, '请在设置中添加模型服务商');
+  // 7. 待确认清单全部取消勾选后新会话：清单清空、回到 idle，记录与历史一并清空；画布上已无预览，不再询问或撤回。
+  t = setup(Object.assign({ defaultTarget: target, providers: [ollama] }, base), [{ id: 'claude', label: 'Claude Code', available: true }]);
+  await t.panel.ready;
+  t.panel.setSelection({ selector: '#btn' });
+  await t.panel.send('第一轮');
+  t.panel.handleEvent({ requestId: 'r' + t.calls.run.length, type: 'result', data: { message: '改好了', patches: [stylePatch] } });
+  await tick(); await tick();
+  assert.strictEqual(t.panel.phase(), 'pending');
+  assert.match(t.doc.getElementById('ai-log').textContent, /改好了/);
+  t.doc.querySelectorAll('#ai-pending li input')[0].click(); await tick(); await tick();
+  assert.strictEqual(t.panel.hasPending(), false, '全部取消勾选后不算待确认');
+  assert.strictEqual(t.panel.phase(), 'pending', '清单保留，仍处于 pending');
+  const discardsBeforeNew = t.calls.discard.length;
+  assert.strictEqual(await t.panel.newSession(), true);
+  assert.deepStrictEqual(t.calls.confirm, [], '没有待确认预览时不询问');
+  assert.strictEqual(t.panel.phase(), 'idle', '新会话后回到 idle');
+  assert.strictEqual(t.doc.querySelectorAll('#ai-pending li').length, 0, '待确认清单清空');
+  assert.strictEqual(t.doc.getElementById('ai-pending').hidden, true);
+  assert.strictEqual(t.doc.getElementById('ai-log').textContent, '', '会话记录清空');
+  assert.strictEqual(t.calls.discard.length, discardsBeforeNew, '画布上已无预览，不再撤回');
+  assert.strictEqual(t.calls.status.at(-1), '已开始新会话');
+  // 历史也已清空：下一轮的提示不再带上一轮内容。
+  await t.panel.send('第二轮');
+  assert.ok(!t.calls.run.at(-1).prompt.includes('第一轮'), '新会话不带之前的对话');
+  t.panel.handleEvent({ requestId: 'r' + t.calls.run.length, type: 'error', code: 'cancelled', message: '已取消' });
+  assert.strictEqual(t.panel.phase(), 'idle');
   console.log('AI 页签服务商与新会话检查通过');
 })().catch(e => { console.error(e); process.exit(1); });

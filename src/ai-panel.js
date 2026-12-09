@@ -234,7 +234,8 @@
     async function newSession() {
       if (state.phase === 'running' || state.busy || state.sending) return false;
       if (!(await guard('新会话'))) return false;
-      if (state.phase === 'stale') { clearItems(); setPhase('idle'); }
+      // 待确认清单需清空：stale，或 pending 但已全部取消勾选。后者此时画布上没有预览（previewId 为空），清空清单即可。
+      if (state.phase === 'stale' || state.phase === 'pending') { clearItems(); setPhase('idle'); }
       state.history = []; state.message = '';
       log.replaceChildren();
       host.status('已开始新会话');
