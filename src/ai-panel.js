@@ -6,21 +6,19 @@
   'use strict';
   var LOGIN_HINT = { claude: '请在终端运行 claude 并输入 /login 完成登录后重试', codex: '请在终端运行 codex login 完成登录后重试' };
   function create(options) {
-    var doc = options.document, mount = options.mount, api = options.api, host = options.host, protocol = options.protocol;
-    var state = { phase: 'idle', agents: [], settings: null, selection: null, history: [], requestId: '', startedAt: 0,
+    var doc = options.document, mount = options.mount, api = options.api, host = options.host, protocol = options.protocol, targets = options.targets;
+    // starting：ai-run 回复尚未处理；early 暂存这期间到达的事件；runItem 记录本次运行的目标（用于进度与登录提示）。
+    var state = { phase: 'idle', agents: [], groups: [], starting: false, early: [], runItem: null, settings: null, selection: null, history: [], requestId: '', startedAt: 0,
       timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false, sending: false, pendingNotified: false };
     var seq = 0;
     function el(tag, cls, text) { var node = doc.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; }
     function button(id, text, cls) { var node = el('button', cls || '', text); node.type = 'button'; node.id = id; return node; }
 
-    var agentSelect = el('select', 'ai-agent'); agentSelect.id = 'ai-agent';
+    // 下拉值是 ai-targets 的目标键（cli:claude、provider:<id>:<模型>）；id 沿用 ai-agent 以兼容既有样式与测试。
+    var agentSelect = el('select', 'ai-agent'); agentSelect.id = 'ai-agent'; agentSelect.setAttribute('aria-label', '模型');
+    var newSessionButton = button('ai-new-session', '新会话', 'ai-link');
     var settingsToggle = button('ai-settings-toggle', '设置', 'ai-link');
-    var header = el('div', 'ai-header'); header.append(el('span', 'ai-label', 'Agent'), agentSelect, settingsToggle);
-    var settingsBox = el('div', 'ai-settings'); settingsBox.id = 'ai-settings'; settingsBox.hidden = true;
-    var timeoutInput = el('input'); timeoutInput.id = 'ai-timeout'; timeoutInput.type = 'number'; timeoutInput.min = '1'; timeoutInput.max = '3600';
-    var settingsSave = button('ai-settings-save', '保存设置');
-    var timeoutLabel = el('label', 'ai-field', '超时（秒）'); timeoutLabel.append(timeoutInput);
-    settingsBox.append(timeoutLabel, settingsSave);
+    var header = el('div', 'ai-header'); header.append(el('span', 'ai-label', '模型'), agentSelect, newSessionButton, settingsToggle);
     var target = el('div', 'ai-target'); target.id = 'ai-target';
     var log = el('div', 'ai-log'); log.id = 'ai-log'; log.setAttribute('aria-live', 'polite');
     var progress = el('div', 'ai-progress'); progress.id = 'ai-progress'; progress.hidden = true;
@@ -34,7 +32,7 @@
     var input = el('textarea', 'ai-input'); input.id = 'ai-input'; input.rows = 3;
     input.placeholder = '描述要对所选元件做的修改，Enter 发送，Shift+Enter 换行';
     var sendButton = button('ai-send', '发送', 'primary ai-send');
-    mount.replaceChildren(header, settingsBox, target, log, progress, pending, input, sendButton);
+    mount.replaceChildren(header, target, log, progress, pending, input, sendButton);
 
     var quickInput = null;
     if (options.quickMount) {
@@ -43,7 +41,8 @@
       options.quickMount.replaceChildren(el('span', 'ai-quick-label', 'AI'), quickInput);
     }
 
-    function agentLabel(id) { var found = state.agents.filter(function (a) { return a.id === id; })[0]; return found ? found.label : id; }
+    function currentItem() { return targets.flatten(state.groups).filter(function (i) { return i.key === agentSelect.value; })[0] || null; }
+    function agentLabel(item) { return item ? item.name : ''; }
     function addLog(role, text) { var item = el('div', 'ai-msg ai-msg-' + role, text); log.appendChild(item); log.scrollTop = log.scrollHeight; }
     function render() {
       var sel = state.selection;
@@ -53,6 +52,7 @@
       applyButton.hidden = state.phase !== 'pending';
       repreviewButton.hidden = state.phase !== 'stale';
       sendButton.disabled = state.phase === 'running' || !agentSelect.value || !(sel && sel.selector);
+      newSessionButton.disabled = state.phase === 'running';
     }
     // 「待确认」＝面板处于 pending，且画布上有预览（previewId），或仍有勾选项（正在重建预览）。
     // 全部取消勾选后清单仍保留以便重新勾选，但画布上没有任何预览，此时不能算待确认，否则关闭窗口、保存、撤销会误弹询问。
@@ -70,7 +70,7 @@
     }
     function startTimer() {
       stopTimer();
-      var label = agentLabel(agentSelect.value);
+      var label = agentLabel(state.runItem);
       function tickText() { progressText.textContent = label + ' 生成中… ' + Math.round((Date.now() - state.startedAt) / 1000) + 's'; }
       tickText();
       state.timer = (doc.defaultView || globalThis).setInterval(tickText, 1000);
@@ -90,25 +90,27 @@
     }
     function clearItems() { state.items = []; state.previewId = ''; renderItems(); }
 
-    async function refreshAgents() {
+    // 读取本机 agent 与服务商模型，重建下拉；已选项仍可用时保持不变，否则按默认目标或第一个可用项选择。
+    async function refreshTargets() {
       var detected = await api.detect(), settings = await api.getSettings();
       state.agents = (detected && detected.agents) || []; state.settings = settings;
-      var optionNodes = state.agents.map(function (a) {
-        var option = el('option', '', a.label + (a.available ? '' : '（' + (a.reason || '不可用') + '）'));
-        option.value = a.id; option.disabled = !a.available; return option;
-      });
-      agentSelect.replaceChildren.apply(agentSelect, optionNodes);
-      var preferred = state.agents.filter(function (a) { return a.available && a.id === settings.defaultAgent; })[0] ||
-        state.agents.filter(function (a) { return a.available; })[0];
-      agentSelect.value = preferred ? preferred.id : '';
-      timeoutInput.value = String(Math.round(settings.timeoutMs / 1000));
+      state.groups = targets.list(state.agents, settings.providers || []);
+      var current = agentSelect.value ? targets.parse(agentSelect.value) : settings.defaultTarget;
+      targets.fill(doc, agentSelect, state.groups, '请在设置中添加模型服务商');
+      var pick = targets.preferred(state.groups, current);
+      agentSelect.value = pick ? pick.key : '';
       render();
     }
 
     async function run(retryError) {
       var prompt = protocol.buildPrompt({ mode: 'edit', instruction: state.instruction, context: state.context, history: state.history, retryError: retryError });
       var previousId = state.requestId;
-      var response = await api.run({ agent: agentSelect.value, mode: 'edit', prompt: prompt });
+      state.runItem = currentItem();
+      // 回复处理前主进程可能已发出事件（此时 requestId 尚未记录）：先暂存，回复后只重放本次请求的事件。
+      state.starting = true; state.early = [];
+      var response, early;
+      try { response = await api.run({ target: targets.parse(agentSelect.value), mode: 'edit', prompt: prompt }); }
+      finally { early = state.early; state.early = []; state.starting = false; }
       if (!response || !response.ok) {
         addLog('error', (response && response.error) || 'AI 请求未能启动');
         // 等待期间若另一次 run 已启动成功（requestId 已变），不能把它的 running 覆盖成 idle，否则它的结果会被丢弃。
@@ -117,6 +119,7 @@
       }
       state.requestId = response.requestId; state.startedAt = Date.now();
       setPhase('running'); startTimer();
+      early.forEach(function (event) { handleEvent(event); });
       return true;
     }
     // 发送入口：同一时刻只处理一次，避免双击或 Enter 加点击造成两次 api.run。
@@ -129,7 +132,7 @@
     async function sendNow(instruction, text) {
       var sel = state.selection;
       if (!sel || !sel.selector) { host.status('请先在画布中选择元件'); return false; }
-      if (!agentSelect.value) { host.status('没有可用的 agent，请先安装 Claude Code 或 Codex'); return false; }
+      if (!agentSelect.value) { host.status('没有可用的模型，请在 AI 设置中添加模型服务商，或安装 Claude Code / Codex'); return false; }
       if (state.settings && !state.settings.privacyAcknowledged) {
         if (!(await api.confirmPrivacy())) return false;
         state.settings.privacyAcknowledged = true;
@@ -227,11 +230,24 @@
       if (choice === 'discard') { await discard(); return true; }
       return false;
     }
+    // 新会话：清空多轮历史与记录。有待确认预览时先按「应用 / 放弃 / 取消」处理。
+    async function newSession() {
+      if (state.phase === 'running' || state.busy || state.sending) return false;
+      if (!(await guard('新会话'))) return false;
+      if (state.phase === 'stale') { clearItems(); setPhase('idle'); }
+      state.history = []; state.message = '';
+      log.replaceChildren();
+      host.status('已开始新会话');
+      return true;
+    }
     function handleEvent(event) {
+      // ai-run 回复尚未处理时先暂存；回复后由 run() 重放，只有 requestId 与本次运行一致的事件才生效。
+      if (state.starting) { if (event) state.early.push(event); return; }
       if (!event || event.requestId !== state.requestId || state.phase !== 'running') return;
       if (event.type === 'progress') { progressText.textContent = event.text + ' · ' + Math.round((Date.now() - state.startedAt) / 1000) + 's'; return; }
       if (event.type === 'result') { onResult(event.data); return; }
-      var message = event.code === 'auth' ? agentLabel(agentSelect.value) + ' 未登录：' + (LOGIN_HINT[agentSelect.value] || '请先登录') : event.message;
+      var item = state.runItem;
+      var message = event.code === 'auth' && item && item.kind === 'cli' ? item.name + ' 未登录：' + (LOGIN_HINT[item.agentId] || '请先登录') : event.message;
       addLog(event.code === 'cancelled' ? 'system' : 'error', message);
       setPhase('idle');
     }
@@ -248,15 +264,9 @@
     input.addEventListener('keydown', function (event) {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     });
-    agentSelect.addEventListener('change', function () { if (agentSelect.value) api.saveSettings({ defaultAgent: agentSelect.value }); render(); });
-    settingsToggle.addEventListener('click', function () { settingsBox.hidden = !settingsBox.hidden; });
-    settingsSave.addEventListener('click', async function () {
-      var seconds = Number(timeoutInput.value);
-      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) { host.status('超时需为 1–3600 之间的整数秒'); return; }
-      var result = await api.saveSettings({ defaultAgent: agentSelect.value || state.settings.defaultAgent, timeoutMs: seconds * 1000 });
-      if (result && result.ok) { state.settings = Object.assign({}, state.settings, result.settings); settingsBox.hidden = true; host.status(result.warning || 'AI 设置已保存'); }
-      else host.status((result && result.error) || 'AI 设置保存失败');
-    });
+    agentSelect.addEventListener('change', function () { if (agentSelect.value) api.saveSettings({ defaultTarget: targets.parse(agentSelect.value) }); render(); });
+    settingsToggle.addEventListener('click', function () { host.openSettings(); });
+    newSessionButton.addEventListener('click', function () { newSession(); });
     function closeQuick() { if (options.quickMount) options.quickMount.hidden = true; }
     if (quickInput) {
       quickInput.addEventListener('keydown', function (event) {
@@ -269,7 +279,7 @@
       });
     }
 
-    var ready = refreshAgents().catch(function (e) { addLog('error', '无法探测本机 agent：' + (e && e.message || e)); });
+    var ready = refreshTargets().catch(function (e) { addLog('error', '无法读取 AI 模型列表：' + (e && e.message || e)); });
     render();
     return {
       ready: ready, send: send, handleEvent: handleEvent, apply: apply, discard: discard, externalEdit: externalEdit, guard: guard, resetPreview: resetPreview,
@@ -281,7 +291,9 @@
         if (!options.quickMount || !quickInput) return;
         options.quickMount.hidden = false; quickInput.focus();
       },
-      openSettings: function () { settingsBox.hidden = false; timeoutInput.focus(); }
+      openSettings: function () { host.openSettings(); },
+      newSession: newSession,
+      refresh: refreshTargets
     };
   }
   return { create: create };

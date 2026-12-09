@@ -3,17 +3,18 @@
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
 const protocol = require('../src/ai-protocol');
+const targets = require('../src/ai-targets');
 const AiPanel = require('../src/ai-panel');
 const dom = new JSDOM('<div id="ai"></div><div id="quick" hidden></div>');
 const doc = dom.window.document;
 const tick = () => new Promise(r => setTimeout(r, 0));
-const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [], pendingChanged: [], confirm: [] };
+const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [], pendingChanged: [], confirm: [], openSettings: [] };
 let pendingChoice = 'cancel', runCount = 0, onDiscard = null;
 // 模拟主进程：同一时刻只允许一个请求，第二次 run 返回 busy；failRunOnce 让下一次 run 启动失败。
 let simulateMain = false, mainActive = false, failRunOnce = false, mainPanel = null;
 const api = {
   detect: async () => ({ agents: [{ id: 'claude', label: 'Claude Code', available: true, version: '2.1.330' }, { id: 'codex', label: 'Codex', available: false, reason: '未安装' }] }),
-  getSettings: async () => ({ defaultAgent: 'codex', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false }),
+  getSettings: async () => ({ version: 2, defaultTarget: { type: 'cli', id: 'codex' }, timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, keyStorage: 'encrypted', providers: [] }),
   saveSettings: async s => { calls.saved.push(s); return { ok: true, settings: s }; },
   confirmPrivacy: async () => true,
   confirmPending: async label => { calls.confirm.push(label); return pendingChoice; },
@@ -36,16 +37,17 @@ const host = {
   commit: batch => calls.commit.push(batch),
   pendingChanged: () => calls.pendingChanged.push(mainPanel.hasPending()),
   status: text => calls.status.push(text),
-  showTab: () => {}
+  showTab: () => {},
+  openSettings: () => calls.openSettings.push(true)
 };
 const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property: 'border-radius', value }], name: null, groups: null });
 (async function () {
-  const panel = AiPanel.create({ document: doc, mount: doc.getElementById('ai'), quickMount: doc.getElementById('quick'), protocol, api, host });
+  const panel = AiPanel.create({ document: doc, mount: doc.getElementById('ai'), quickMount: doc.getElementById('quick'), protocol, targets, api, host });
   mainPanel = panel;
   await panel.ready;
   const agent = doc.getElementById('ai-agent');
-  assert.strictEqual(agent.value, 'claude', '默认 agent 不可用时选第一个可用的');
-  assert.strictEqual(agent.querySelector('option[value=codex]').disabled, true);
+  assert.strictEqual(agent.value, 'cli:claude', '默认 agent 不可用时选第一个可用的');
+  assert.strictEqual(agent.querySelector('option[value="cli:codex"]').disabled, true);
 
   assert.strictEqual(await panel.send('改成圆角'), false);
   assert.strictEqual(calls.status.at(-1), '请先在画布中选择元件');
@@ -54,7 +56,7 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
 
   assert.strictEqual(await panel.send('改成圆角'), true);
   assert.strictEqual(calls.run.length, 1);
-  assert.deepStrictEqual([calls.run[0].agent, calls.run[0].mode], ['claude', 'edit']);
+  assert.deepStrictEqual([calls.run[0].target, calls.run[0].mode], [{ type: 'cli', id: 'claude' }, 'edit']);
   assert.match(calls.run[0].prompt, /改成圆角/); assert.match(calls.run[0].prompt, /data-ref=\\"r1\\"/);
   assert.strictEqual(panel.phase(), 'running');
   assert.strictEqual(doc.getElementById('ai-progress').hidden, false);
@@ -254,7 +256,7 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
 
   // 宿主没有提供 pendingChanged 时（回调可选）面板照常工作。
   const dom2 = new JSDOM('<div id="ai"></div>'), doc2 = dom2.window.document;
-  const panel2 = AiPanel.create({ document: doc2, mount: doc2.getElementById('ai'), protocol, api, host: Object.assign({}, host, { pendingChanged: undefined }) });
+  const panel2 = AiPanel.create({ document: doc2, mount: doc2.getElementById('ai'), protocol, targets, api, host: Object.assign({}, host, { pendingChanged: undefined }) });
   await panel2.ready; panel2.setSelection({ selector: '#btn' });
   assert.strictEqual(await panel2.send('无回调'), true);
   panel2.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: 'm', patches: [style('r1', '1px')] } }); await tick(); await tick();
@@ -263,10 +265,52 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   dom2.window.close();
 
   // 设置：保存超时与默认 agent。
+  doc.getElementById('ai-settings-toggle').click();
   panel.openSettings();
-  doc.getElementById('ai-timeout').value = '300';
-  doc.getElementById('ai-settings-save').click(); await tick();
-  assert.deepStrictEqual(calls.saved.at(-1), { defaultAgent: 'claude', timeoutMs: 300000 });
+  assert.strictEqual(calls.openSettings.length, 2, '「设置」链接与菜单都交给宿主打开对话框');
+  assert.strictEqual(doc.getElementById('ai-timeout'), null, '页签内不再有超时设置框');
+  // 回复处理前到达的事件（主进程可能先于 ai-run 回复发出）：不能丢弃，回复后仍应到达终态。
+  const dom3 = new JSDOM('<div id="ai"></div>'), doc3 = dom3.window.document;
+  let beforeReply = null, earlyRuns = 0;
+  const api3 = Object.assign({}, api, { detect: async () => ({ agents: [{ id: 'claude', label: 'Claude Code', available: true }, { id: 'codex', label: 'Codex', available: true }] }), run: async payload => {
+    calls.run.push(payload);
+    const id = 'early-' + (++earlyRuns);
+    if (beforeReply) beforeReply(id);
+    return { ok: true, requestId: id };
+  } });
+  const panel3 = AiPanel.create({ document: doc3, mount: doc3.getElementById('ai'), protocol, targets, api: api3, host: Object.assign({}, host, { pendingChanged: undefined }) });
+  await panel3.ready;
+  panel3.setSelection({ selector: '#btn' });
+  // 终态错误先于回复到达：回复后应回到 idle 并显示错误；其他请求的事件不影响本次运行。
+  beforeReply = id => {
+    panel3.handleEvent({ requestId: 'old-req', type: 'error', code: 'agent', message: '旧请求的错误' });
+    panel3.handleEvent({ requestId: id, type: 'error', code: 'agent', message: '服务商请求失败' });
+  };
+  assert.strictEqual(await panel3.send('先报错'), true);
+  assert.strictEqual(panel3.phase(), 'idle', '回复后应到达终态，不能卡在 running');
+  assert.match(doc3.getElementById('ai-log').textContent, /服务商请求失败/);
+  assert.doesNotMatch(doc3.getElementById('ai-log').textContent, /旧请求的错误/);
+  // 进度与结果都先于回复到达：结果仍应进入待确认。
+  beforeReply = id => {
+    panel3.handleEvent({ requestId: id, type: 'progress', text: '生成中' });
+    panel3.handleEvent({ requestId: id, type: 'result', data: { message: '先到的结果', patches: [style('r1', '9px')] } });
+  };
+  assert.strictEqual(await panel3.send('先到结果'), true);
+  await tick(); await tick();
+  assert.strictEqual(panel3.phase(), 'pending', '回复前到达的结果照常处理');
+  assert.match(doc3.getElementById('ai-log').textContent, /先到的结果/);
+  await panel3.discard();
+  assert.strictEqual(panel3.phase(), 'idle');
+  // 运行中切换下拉：登录提示仍指本次运行的 agent（默认 codex），而不是下拉框当前值。
+  beforeReply = null;
+  assert.strictEqual(await panel3.send('切换下拉'), true);
+  doc3.getElementById('ai-agent').value = 'cli:claude';
+  panel3.handleEvent({ requestId: 'early-' + earlyRuns, type: 'error', code: 'auth', message: 'Not logged in' });
+  assert.match(doc3.getElementById('ai-log').textContent, /Codex 未登录：请在终端运行 codex login/);
+  assert.doesNotMatch(doc3.getElementById('ai-log').textContent, /Claude Code 未登录/);
+  beforeReply = null;
+  dom3.window.close();
+
   // 关闭 jsdom 窗口以清除请求计时器，避免测试进程无法退出
   dom.window.close();
   console.log('AI 页签状态机检查通过');

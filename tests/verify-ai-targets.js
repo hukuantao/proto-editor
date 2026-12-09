@@ -1,0 +1,34 @@
+'use strict';
+/* 模型下拉：目标键往返、分组、置灰与默认选中。 */
+const assert = require('assert');
+const { JSDOM } = require('jsdom');
+const targets = require('../src/ai-targets');
+const doc = new JSDOM('<select id="s"></select>').window.document;
+const select = doc.getElementById('s');
+const t = { type: 'provider', providerId: 'p-00000001', model: 'qwen2.5:7b' };
+assert.strictEqual(targets.keyOf(t), 'provider:p-00000001:qwen2.5:7b');
+assert.deepStrictEqual(targets.parse(targets.keyOf(t)), t, '模型名含冒号也能还原');
+assert.deepStrictEqual(targets.parse('cli:claude'), { type: 'cli', id: 'claude' });
+assert.strictEqual(targets.parse('junk'), null);
+assert.strictEqual(targets.parse(''), null);
+const agents = [{ id: 'claude', label: 'Claude Code', available: false, reason: '未安装' }, { id: 'codex', label: 'Codex', available: true }];
+const providers = [{ id: 'p-00000001', name: 'Ollama', models: [{ id: 'qwen2.5:7b', enabled: true }, { id: 'llama3', enabled: false }] },
+  { id: 'p-00000002', name: '空', models: [{ id: 'x', enabled: false }] }];
+const groups = targets.list(agents, providers);
+assert.deepStrictEqual(groups.map(g => g.label), ['本机 Agent', 'Ollama'], '没有勾选模型的服务商不显示');
+targets.fill(doc, select, groups, '请在设置中添加模型服务商');
+assert.deepStrictEqual(Array.from(select.querySelectorAll('optgroup')).map(g => g.label), ['本机 Agent', 'Ollama']);
+assert.strictEqual(select.querySelector('option[value="cli:claude"]').disabled, true);
+assert.match(select.querySelector('option[value="cli:claude"]').textContent, /未安装/);
+assert.strictEqual(targets.preferred(groups, t).key, targets.keyOf(t));
+assert.strictEqual(targets.preferred(groups, { type: 'cli', id: 'claude' }).key, 'cli:codex', '默认项不可用时选第一个可用项');
+assert.strictEqual(targets.preferred(groups, null).key, 'cli:codex');
+const item = targets.flatten(groups).filter(i => i.key === targets.keyOf(t))[0];
+assert.strictEqual(item.name, 'Ollama · qwen2.5:7b');
+assert.strictEqual(item.kind, 'provider');
+const none = targets.list([{ id: 'claude', label: 'Claude Code', available: false }], []);
+targets.fill(doc, select, none, '请在设置中添加模型服务商');
+assert.strictEqual(select.options[0].value, '');
+assert.strictEqual(select.options[0].textContent, '请在设置中添加模型服务商');
+assert.strictEqual(targets.preferred(none, null), null);
+console.log('模型下拉检查通过');

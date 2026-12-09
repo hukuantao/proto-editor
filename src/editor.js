@@ -2202,7 +2202,7 @@
     'default-browser': doUseDefaultBrowser,
     'shortcut-settings': function () { openShortcutSettings(); },
     'ai-quick': function () { if (aiPanel) aiPanel.openQuick(); else setStatus('AI 助手暂不可用'); },
-    'ai-settings': function () { if (aiPanel) { $('inspector-tab-ai').click(); aiPanel.openSettings(); } else setStatus('AI 助手暂不可用'); },
+    'ai-settings': function () { openAiSettings(); },
     'cancel-place': function () { send({ cmd: 'escape' }); },
     'delete': function () { send({ cmd: 'delete' }); },
     help: function () {
@@ -2228,9 +2228,11 @@
   }
   // ---------- AI 助手 ----------
   var aiPanel = null;
-  if (window.PEAiPanel && window.PEAiProtocol && api.ai && $('inspector-ai')) {
+  var aiSettingsDialog = null;
+  function openAiSettings() { if (aiSettingsDialog) aiSettingsDialog.open(); else setStatus('AI 设置暂不可用'); }
+  if (window.PEAiPanel && window.PEAiProtocol && window.PEAiTargets && api.ai && $('inspector-ai')) {
     aiPanel = window.PEAiPanel.create({
-      document: document, mount: $('inspector-ai'), quickMount: $('ai-quick'), protocol: window.PEAiProtocol, api: api.ai,
+      document: document, mount: $('inspector-ai'), quickMount: $('ai-quick'), protocol: window.PEAiProtocol, targets: window.PEAiTargets, api: api.ai,
       host: {
         getDocumentKey: function () { return (state.path || '') + '|' + (activeGuestSession || ''); },
         requestContext: function (sel) { return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors }, 'pe-ai-result', AI_REQUEST_TIMEOUT); },
@@ -2245,7 +2247,8 @@
         commit: commitAiBatch,
         pendingChanged: function () { notifyDirty(isDirty()); },
         status: setStatus,
-        showTab: function () { $('inspector-tab-ai').click(); }
+        showTab: function () { $('inspector-tab-ai').click(); },
+        openSettings: function () { openAiSettings(); }
       }
     });
     api.ai.onEvent(function (event) { aiPanel.handleEvent(event); });
