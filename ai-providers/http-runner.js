@@ -20,17 +20,15 @@ function isTerminal(raw) {
   const choice = Array.isArray(event.choices) ? event.choices[0] : null;
   return !!(choice && choice.finish_reason);
 }
-// 所有离开运行器的内容（事件、结果、错误、模型列表、测试回复）都先把 Key 替换为 ***。
-function scrub(value, key) {
-  if (!key) return value;
-  if (typeof value === 'string') return value.split(key).join('***');
-  if (Array.isArray(value)) return value.map(function (v) { return scrub(v, key); });
-  if (value && typeof value === 'object') {
-    const out = {};
-    Object.keys(value).forEach(function (k) { out[k] = scrub(value[k], key); });
-    return out;
-  }
-  return value;
+// 脱敏只作用于会展示给用户的文字：进度文本与错误信息。成功结果原样返回，避免改写正常数据。
+function scrubText(text, key) { return key && typeof text === 'string' ? text.split(key).join('***') : text; }
+function cleanEvent(event, key) {
+  if (event.type === 'progress') return Object.assign({}, event, { text: scrubText(event.text, key) });
+  if (event.type === 'error') return Object.assign({}, event, { message: scrubText(event.message, key) });
+  return event;
+}
+function cleanResult(result, key) {
+  return result.ok ? result : Object.assign({}, result, { error: scrubText(result.error, key) });
 }
 
 function detailOf(text) {
@@ -99,7 +97,7 @@ module.exports = function createRunner(deps) {
     if (!done) return { type: 'error', code: 'agent', message: INTERRUPTED };
     const end = stream.end();
     if (end.error) return Object.assign({ type: 'error' }, end.error);
-    return end.data === '' ? { type: 'error', code: 'agent', message: EMPTY } : { type: 'result', data: end.data };
+    return end.data == null || end.data === '' ? { type: 'error', code: 'agent', message: EMPTY } : { type: 'result', data: end.data };
   }
   async function readJson(response, proto) {
     const text = await textOf(response);
@@ -108,7 +106,7 @@ module.exports = function createRunner(deps) {
     try { json = JSON.parse(text); } catch (e) { return { type: 'error', code: 'agent', message: '服务商返回的不是 JSON：' + text.slice(0, 200) }; }
     const out = proto.parseResponse(json);
     if (out.error) return Object.assign({ type: 'error' }, out.error);
-    return out.data === '' ? { type: 'error', code: 'agent', message: EMPTY } : { type: 'result', data: out.data };
+    return out.data == null || out.data === '' ? { type: 'error', code: 'agent', message: EMPTY } : { type: 'result', data: out.data };
   }
 
   function chat(options) {
@@ -120,7 +118,7 @@ module.exports = function createRunner(deps) {
     let levels = levelsFor(provider);
     if (auto && levelCache.has(cacheKey)) levels = levels.slice(Math.max(0, levels.indexOf(levelCache.get(cacheKey))));
     let lastProgress = -Infinity;
-    function emit(event) { if (!controller.signal.aborted) options.onEvent(scrub(event, options.key)); }
+    function emit(event) { if (!controller.signal.aborted) options.onEvent(cleanEvent(event, options.key)); }
     function progress(text, force) {
       const t = now();
       if (!force && t - lastProgress < 250) return;
@@ -153,7 +151,7 @@ module.exports = function createRunner(deps) {
     return { cancel: function () { controller.abort(); } };
   }
 
-  async function listModels(input) { return scrub(await fetchModels(input), input.key); }
+  async function listModels(input) { return cleanResult(await fetchModels(input), input.key); }
   async function fetchModels(input) {
     const proto = PROTOCOLS[input.protocol];
     const controller = new AbortController();
@@ -180,7 +178,7 @@ module.exports = function createRunner(deps) {
     } finally { clearTimeout(timer); }
   }
 
-  async function testProvider(input) { return scrub(await fetchTest(input), input.key); }
+  async function testProvider(input) { return cleanResult(await fetchTest(input), input.key); }
   async function fetchTest(input) {
     const proto = PROTOCOLS[input.protocol];
     const controller = new AbortController();

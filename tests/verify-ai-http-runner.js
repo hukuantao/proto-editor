@@ -124,19 +124,29 @@ function hang() {
   assert.strictEqual(tested.ok, true); assert.strictEqual(tested.reply, 'OK'); assert.ok(tested.latencyMs >= 0);
   assert.strictEqual(testBody.max_tokens, 16); assert.strictEqual(testBody.stream, false); assert.ok(!testBody.tools);
 
-  // 11（新增）. 密钥脱敏：服务商报错回显 Key、网络错误含 Key、流内错误含 Key，都替换为 ***；测试回复与模型列表同样处理。
+  // 11（新增）. 密钥脱敏：服务商报错回显 Key、网络错误含 Key、流内错误含 Key，都替换为 ***；测试连接与模型列表的错误信息同样处理。
   const r11a = await runChat(createRunner({ fetch: async () => json({ error: { message: 'bad key sk-secret' } }, 401) }), { provider: provider() });
   assert.strictEqual(r11a.at(-1).code, 'auth'); assert.ok(!r11a.at(-1).message.includes('sk-secret')); assert.ok(r11a.at(-1).message.includes('***'));
   const r11b = await runChat(createRunner({ fetch: async () => { throw new TypeError('connect ECONNREFUSED sk-secret'); } }), { provider: provider() });
   assert.ok(!r11b.at(-1).message.includes('sk-secret'));
   const r11c = await runChat(createRunner({ fetch: async () => sse(['data: ' + JSON.stringify({ error: { message: 'quota for sk-secret' } }) + '\n\n']) }), { provider: provider() });
   assert.strictEqual(r11c.at(-1).type, 'error'); assert.ok(!r11c.at(-1).message.includes('sk-secret'));
-  const r11d = await createRunner({ fetch: async () => json({ content: [{ type: 'text', text: 'echo sk-secret' }] }) })
+  const r11d = await createRunner({ fetch: async () => json({ error: { message: 'bad sk-secret' } }, 401) })
     .testProvider({ name: 'A', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', headers: [], key: 'sk-secret', model: 'c' });
-  assert.strictEqual(r11d.reply, 'echo ***');
+  assert.strictEqual(r11d.ok, false); assert.ok(!r11d.error.includes('sk-secret')); assert.ok(r11d.error.includes('***'));
   const r11e = await createRunner({ fetch: async () => json({ error: { message: 'bad sk-secret' } }, 401) })
     .listModels({ name: 'A', protocol: 'openai', baseUrl: 'https://x.com/v1', headers: [], key: 'sk-secret' });
   assert.ok(!r11e.error.includes('sk-secret'));
+  // 11（修复 1）. 只有进度与错误信息脱敏，成功结果原样返回：Key 为 none 时，结果中的 none 不被改写。
+  const r11f = await runChat(createRunner({ fetch: async () => sse([delta('{"patches":[{"display":"none"}]}'), 'data: [DONE]\n\n']) }), { provider: provider(), key: 'none' });
+  assert.deepStrictEqual(r11f.at(-1), { type: 'result', data: '{"patches":[{"display":"none"}]}' });
+  const r11g = await runChat(createRunner({ fetch: async () => json({ content: [{ type: 'tool_use', name: 'submit_result', input: { display: 'none' } }] }) }), { provider: provider({ stream: false }, 'anthropic'), key: 'none' });
+  assert.deepStrictEqual(r11g.at(-1), { type: 'result', data: { display: 'none' } });
+  const r11h = await createRunner({ fetch: async () => json({ data: [{ id: 'none' }, { id: 'b' }], has_more: false }) })
+    .listModels({ name: 'A', protocol: 'openai', baseUrl: 'https://x.com/v1', headers: [], key: 'none' });
+  assert.deepStrictEqual(r11h, { ok: true, models: ['b', 'none'] });
+  const r11i = await runChat(createRunner({ fetch: async () => json({ error: { message: 'no such model none' } }, 404) }), { provider: provider(), key: 'none' });
+  assert.ok(!r11i.at(-1).message.includes('none'), '错误信息中的 Key 必须脱敏');
 
   // 12（新增）. 流中断或空结果不得当作成功：没有终止标记（[DONE]、finish_reason、message_stop）或没有正文都返回错误。
   const r12a = await runChat(createRunner({ fetch: async () => sse([delta('{"message":')]) }), { provider: provider() });
@@ -151,6 +161,12 @@ function hang() {
   // 服务商省略 [DONE]，但给出了 finish_reason：视为完整结束。
   const r12e = await runChat(createRunner({ fetch: async () => sse([delta('{}'), 'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\n']) }), { provider: provider() });
   assert.deepStrictEqual(r12e.at(-1), { type: 'result', data: '{}' });
+
+  // 12（修复 2）. data 为 undefined 或 null 也视为空结果：非流式（tool_use 块无 input）与流式（工具入参为 null）都返回错误。
+  const r12f = await runChat(createRunner({ fetch: async () => json({ content: [{ type: 'tool_use', name: 'submit_result' }] }) }), { provider: provider({ stream: false }, 'anthropic') });
+  assert.deepStrictEqual(r12f.at(-1), { type: 'error', code: 'agent', message: '服务商返回了空结果' });
+  const r12g = await runChat(createRunner({ fetch: async () => sse(['event: content_block_delta\ndata: ' + JSON.stringify({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: 'null' } }) + '\n\n', 'data: {"type":"message_stop"}\n\n']) }), { provider: provider({}, 'anthropic') });
+  assert.deepStrictEqual(r12g.at(-1), { type: 'error', code: 'agent', message: '服务商返回了空结果' });
 
   // 13（新增）. feed() 报错即停止（需求 4）：错误之后的内容不再处理，也不会变成成功结果。
   const r13 = await runChat(createRunner({ fetch: async () => sse([delta('{"a":'), 'data: ' + JSON.stringify({ error: { message: 'boom' } }) + '\n\n', delta('1}'), 'data: [DONE]\n\n']) }), { provider: provider() });
