@@ -581,3 +581,28 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .ai-quick[hidden] { display: none; }
 .ai-quick-label { font-weight: 700; color: var(--accent); }
 .ai-quick-input { flex: 1; min-width: 0; font: inherit; }
+/* AI 设置对话框 */
+.ai-settings-dialog { width: min(760px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
+.ai-settings-body { display: grid; grid-template-columns: 180px 1fr; min-height: 0; flex: 1; overflow: hidden; }
+.ai-settings-side { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-right: 1px solid var(--line); background: var(--surface-subtle); overflow: auto; }
+.ai-settings-nav { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.ai-settings-nav button { width: 100%; text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-settings-nav button.is-active { background: var(--accent); color: #fff; }
+.ai-settings-add { display: grid; gap: 6px; margin-top: auto; }
+.ai-settings-main { overflow: auto; padding: 12px 16px; }
+.ai-settings-page { display: grid; gap: 10px; }
+.ai-settings-page[hidden] { display: none; }
+.ai-form-field { display: grid; gap: 4px; font-size: 12px; }
+.ai-form-label { color: var(--muted); font-size: 12px; }
+.ai-key-row, .ai-model-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ai-key-row input { flex: 1; min-width: 0; }
+.ai-model-list { list-style: none; margin: 0; padding: 4px; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.ai-model-list li { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px; font-size: 12px; }
+.ai-model-list .ai-empty { color: var(--muted); }
+.ai-cli-status { margin: 0; padding-left: 18px; font-size: 12px; }
+.ai-cli-status .is-missing { color: var(--muted); }
+.ai-warn { color: #9f2637; font-size: 11px; }
+.ai-note { color: var(--muted); font-size: 11px; margin: 0; }
+.ai-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.ai-advanced summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.ai-advanced[open] { display: grid; gap: 8px; }

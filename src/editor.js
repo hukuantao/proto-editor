@@ -2213,6 +2213,8 @@
   function runAction(name) {
     // 原生菜单快捷键不得穿透组件保存窗口。
     if (!$('custom-component-mask').hidden) { if (name === 'cancel-place') closeCustomComponentDialog(); return; }
+    // AI 设置对话框同样是模态窗口：Esc 交给对话框关闭，其余菜单快捷键不穿透到画布。
+    if (aiSettingsDialog && aiSettingsDialog.isOpen()) { if (name === 'cancel-place') aiSettingsDialog.close(); return; }
     // 速查是模态窗口，原生菜单快捷键也不能穿透到画布执行编辑操作。
     if (feedback && feedback.isHelpOpen()) {
       if (name === 'help') feedback.closeHelp();
@@ -2252,6 +2254,17 @@
       }
     });
     api.ai.onEvent(function (event) { aiPanel.handleEvent(event); });
+  }
+  if (window.PEAiSettingsDialog && window.PEAiPresets && window.PEAiTargets && api.ai && api.ai.saveProvider && $('ai-settings-mask')) {
+    aiSettingsDialog = window.PEAiSettingsDialog.create({
+      document: document, mask: $('ai-settings-mask'), api: api.ai, presets: window.PEAiPresets, targets: window.PEAiTargets,
+      host: {
+        confirm: function (message) { return window.confirm(message); },
+        status: setStatus,
+        // 服务商、默认模型或超时变更后刷新 AI 页签的模型下拉。
+        changed: function () { if (aiPanel) aiPanel.refresh(); }
+      }
+    });
   }
 
   // 主进程菜单点击后通过 IPC 转发动作名（菜单在 main.js 里是简体中文）。

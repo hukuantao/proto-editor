@@ -174,7 +174,7 @@ const SHORTCUT_ACTIONS = [
   { action: 'help', label: '快捷键说明', default: 'F1', description: '打开快捷键速查' },
   { action: 'shortcut-settings', label: '快捷键设置…', default: '', description: '打开快捷键设置窗口' },
   { action: 'ai-quick', label: 'AI 修改所选元件…', default: 'CmdOrCtrl+K', description: '打开 AI 快捷输入框，修改当前选中的元件' },
-  { action: 'ai-settings', label: 'AI 助手设置…', default: '', description: '选择默认 agent 和超时时间' },
+  { action: 'ai-settings', label: 'AI 助手设置…', default: '', description: '管理模型服务商、默认模型和超时时间' },
   { action: 'default-browser', label: '改用系统默认浏览器', default: '', description: '清除已指定的预览浏览器' }
 ];
 const ACTION_LABELS = {};

@@ -6,8 +6,15 @@ const panelControls = fs.readFileSync('src/panel-controls.js', 'utf8'), css = fs
 assert.match(html, /<button id="inspector-tab-ai"[^>]*aria-controls="inspector-ai"[^>]*>AI<\/button>/);
 assert.match(html, /<div id="inspector-ai" role="tabpanel" aria-labelledby="inspector-tab-ai" hidden><\/div>\s*<\/aside>/);
 assert.match(html, /<div id="ai-quick" class="ai-quick" hidden><\/div>/);
-const order = ['ai-protocol.js', 'ai-panel.js', 'editor.js'].map(name => html.indexOf('<script src="' + name + '"></script>'));
-assert.ok(order.every(i => i > 0) && order[0] < order[1] && order[1] < order[2], 'AI 脚本在 editor.js 之前加载');
+const order = ['ai-protocol.js', 'ai-targets.js', 'ai-presets.js', 'ai-settings-dialog.js', 'ai-panel.js', 'editor.js'].map(name => html.indexOf('<script src="' + name + '"></script>'));
+assert.ok(order.every((v, i) => v > 0 && (i === 0 || order[i - 1] < v)), 'AI 脚本按顺序在 editor.js 之前加载');
+assert.match(html, /<div id="ai-settings-mask" class="modal-mask" hidden><\/div>/);
+assert.match(editor, /aiSettingsDialog = window\.PEAiSettingsDialog\.create\(/);
+assert.match(editor, /changed: function \(\) \{ if \(aiPanel\) aiPanel\.refresh\(\); \}/);
+assert.match(editor, /'ai-settings': function \(\) \{ openAiSettings\(\); \}/);
+assert.match(editor, /openSettings: function \(\) \{ openAiSettings\(\); \}/);
+assert.match(editor, /if \(aiSettingsDialog && aiSettingsDialog\.isOpen\(\)\) \{ if \(name === 'cancel-place'\) aiSettingsDialog\.close\(\); return; \}/);
+assert.match(css, /\.ai-settings-page\[hidden\] \{ display: none; \}/);
 assert.match(panelControls, /inspector-tab-ai/);
 assert.match(panelControls, /ai-active/);
 assert.match(css, /\.inspector\.ai-active > #no-selection/);
