@@ -36,13 +36,17 @@ function parseModels(json) {
 function errorMessage(json) { return json && json.error ? String(json.error.message || json.error) : ''; }
 // 正文计入结果；reasoning_content（DeepSeek、千问等的思考过程）只计入已接收字数。
 function createStream() {
-  let text = '', received = 0, thinking = false, truncated = false;
+  let text = '', received = 0, thinking = false, truncated = false, failure = null;
   return {
     feed: function (raw) {
       if (raw === '[DONE]') return {};
       let event;
       try { event = JSON.parse(raw); } catch (e) { return {}; }
-      if (event && event.error) return { error: { code: 'agent', message: errorMessage(event).slice(0, 300) || '服务商返回错误' } };
+      if (event && event.error) {
+        // 只记录第一个错误；feed() 与 end() 都返回它，避免失败的流被当作空的成功结果。
+        if (!failure) failure = { code: 'agent', message: errorMessage(event).slice(0, 300) || '服务商返回错误' };
+        return { error: failure };
+      }
       const choice = event && Array.isArray(event.choices) ? event.choices[0] : null;
       if (!choice) return {};
       const delta = choice.delta || {};
@@ -53,7 +57,10 @@ function createStream() {
     },
     received: function () { return received; },
     thinking: function () { return thinking; },
-    end: function () { return truncated ? { error: TRUNCATED } : { data: text }; }
+    end: function () {
+      if (failure) return { error: failure };
+      return truncated ? { error: TRUNCATED } : { data: text };
+    }
   };
 }
 function parseResponse(json) {

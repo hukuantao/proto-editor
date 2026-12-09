@@ -1,7 +1,7 @@
 'use strict';
 /* OpenAI 兼容协议：地址规范化、请求构造、SSE 分帧、流式与非流式解析、模型列表。 */
 const assert = require('assert');
-const { createSseParser, formatCount } = require('../ai-providers/common');
+const { createSseParser, formatCount, mergeHeaders } = require('../ai-providers/common');
 const openai = require('../ai-providers/openai');
 
 assert.strictEqual(openai.baseOf('https://api.deepseek.com/'), 'https://api.deepseek.com');
@@ -44,6 +44,11 @@ assert.match(req.body.messages[0].content, /JSON Schema/);
 req = openai.buildChat(Object.assign({}, base, { schema: null, level: 'off' }));
 assert.strictEqual(req.body.messages[0].content, 'P', '测试连接不带 Schema 提示');
 
+// 请求头名不区分大小写：用户头与协议头同名（忽略大小写）时以协议头为准，其它用户头保留。
+assert.deepStrictEqual(mergeHeaders([{ name: 'authorization', value: 'Bearer evil' }, { name: 'content-type', value: 'text/plain' }, { name: 'HTTP-Referer', value: 'https://a.b' }],
+  { Authorization: 'Bearer k', 'Content-Type': 'application/json' }),
+  { 'HTTP-Referer': 'https://a.b', Authorization: 'Bearer k', 'Content-Type': 'application/json' });
+
 // 模型列表。
 assert.deepStrictEqual(openai.buildModels({ baseUrl: 'https://api.example.com/v1', key: 'k', headers: [] }),
   { method: 'GET', url: 'https://api.example.com/v1/models', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer k' } });
@@ -65,6 +70,10 @@ s = openai.createStream();
 s.feed(JSON.stringify({ choices: [{ delta: { content: '{' }, finish_reason: 'length' }] }));
 assert.strictEqual(s.end().error.code, 'truncated');
 assert.deepStrictEqual(openai.createStream().feed(JSON.stringify({ error: { message: '额度不足' } })), { error: { code: 'agent', message: '额度不足' } });
+// 流内错误：end() 必须返回 feed() 报告的同一个错误，不能返回空的成功结果。
+const failedStream = openai.createStream();
+const fed = failedStream.feed(JSON.stringify({ error: { message: '额度不足' } }));
+assert.deepStrictEqual(failedStream.end().error, fed.error);
 
 // 非流式解析。
 assert.deepStrictEqual(openai.parseResponse({ choices: [{ message: { content: '{}' }, finish_reason: 'stop' }] }), { data: '{}' });

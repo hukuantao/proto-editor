@@ -23,10 +23,14 @@ function createSseParser() {
     end: function () { return take(true); }
   };
 }
-// 先放用户的额外请求头，再放协议必需的头，避免被覆盖。
+// 先放用户的额外请求头，再放协议必需的头，避免被覆盖。HTTP 头名不区分大小写，
+// 用户头与协议头同名（忽略大小写）时直接丢弃用户的那一项，避免同一头出现两次导致鉴权失败。
 function mergeHeaders(extra, own) {
+  const reserved = new Set(Object.keys(own).map(function (name) { return name.toLowerCase(); }));
   const result = {};
-  (extra || []).forEach(function (h) { result[h.name] = h.value; });
+  (extra || []).forEach(function (h) {
+    if (!reserved.has(String(h.name).toLowerCase())) result[h.name] = h.value;
+  });
   return Object.assign(result, own);
 }
 function schemaHint(schema) {
