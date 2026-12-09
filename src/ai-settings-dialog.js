@@ -238,7 +238,10 @@
         var base = requestBase();
         if (base.error) { say(base.error, true); return; }
         say('正在拉取模型列表…');
+        // 返回后若草稿已切换或对话框已关闭，结果不属于当前草稿，直接丢弃。
+        var draft = state.draft;
         var result = await api.fetchModels(base.request);
+        if (state.draft !== draft) return;
         if (!result || !result.ok) { say((result && result.error) || '拉取模型列表失败', true); return; }
         state.draft.models = mergeModels(state.draft.models, result.models);
         renderModels();
@@ -261,7 +264,10 @@
         var base = requestBase();
         if (base.error) { say(base.error, true); return; }
         say('正在测试 ' + first.id + '…');
+        // 返回后若草稿已切换或对话框已关闭，结果不属于当前草稿，不提示。
+        var draft = state.draft;
         var result = await api.testProvider(Object.assign({ model: first.id }, base.request));
+        if (state.draft !== draft) return;
         if (result && result.ok) say('连接成功（' + first.id + '，' + result.latencyMs + ' ms）：' + result.reply);
         else say((result && result.error) || '测试连接失败', true);
       });
@@ -273,9 +279,12 @@
         var payload = { name: nameInput.value.trim(), protocol: protocolSelect.value, baseUrl: urlInput.value.trim(), models: state.draft.models, params: params.params };
         if (state.draft.id) payload.id = state.draft.id;
         var key = keyInput.value.trim();
+        var draft = state.draft;
         var result = await api.saveProvider(payload, key ? key : state.keyCleared ? null : undefined);
-        if (!result || !result.ok) { say((result && result.error) || '保存失败', true); return; }
+        if (!result || !result.ok) { if (state.draft === draft) say((result && result.error) || '保存失败', true); return; }
+        // 保存已落盘：无论草稿是否已切换，都刷新设置、导航并通知面板；只有仍是原草稿时才把界面切到保存后的状态。
         state.settings = await api.getSettings();
+        if (state.draft !== draft) { renderNav(); host.changed(); return; }
         state.current = result.provider.id; state.draft = draftFrom(result.provider); state.keyCleared = false;
         render();
         say(result.warning ? '已保存。' + result.warning : '已保存', !!result.warning);
@@ -284,10 +293,13 @@
     }
     function remove() {
       return withBusy(deleteButton, async function () {
-        if (!state.draft.id || !host.confirm('确定删除服务商「' + state.draft.name + '」吗？')) return;
-        var result = await api.deleteProvider(state.draft.id);
-        if (!result || !result.ok) { say((result && result.error) || '删除失败', true); return; }
+        var draft = state.draft;
+        if (!draft.id || !host.confirm('确定删除服务商「' + draft.name + '」吗？')) return;
+        var result = await api.deleteProvider(draft.id);
+        if (!result || !result.ok) { if (state.draft === draft) say((result && result.error) || '删除失败', true); return; }
+        // 删除已落盘：无论草稿是否已切换，都刷新设置、导航并通知面板；只有仍是原草稿时才回到通用设置。
         state.settings = await api.getSettings();
+        if (state.draft !== draft) { renderNav(); host.changed(); return; }
         state.current = 'general'; state.draft = null;
         render(); say('已删除'); host.changed();
       });

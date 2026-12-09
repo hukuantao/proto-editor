@@ -139,5 +139,96 @@ function input(id, value) { $(id).value = value; $(id).dispatchEvent(new dom.win
   $('ai-general-timeout').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.strictEqual($('mask').hidden, true);
   assert.strictEqual(dialog.isOpen(), false);
+
+  // 异步返回时草稿已切换或对话框已关闭：结果不得并入其他草稿，关闭后不得报错，保存与删除仍要通知面板。
+  const unhandled = [];
+  const onUnhandled = e => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
+  const providerA = { id: 'p-A', name: 'A', protocol: 'openai', baseUrl: 'https://a.example.com/v1', models: [{ id: 'a-model', enabled: true, manual: false }],
+    params: { temperature: null, maxTokens: null, structured: 'auto', stream: true, headers: [] }, hasKey: false, keyHint: '', keyError: '' };
+  const providerB = Object.assign({}, providerA, { id: 'p-B', name: 'B', baseUrl: 'https://b.example.com/v1', models: [] });
+  settings.providers = [providerA, providerB];
+  const modelIds = () => Array.from($('ai-models-list').querySelectorAll('input[data-model]')).map(b => b.dataset.model);
+  async function switchTo(id) { doc.querySelector('#ai-settings-list button[data-id="' + id + '"]').click(); await settle(); }
+
+  // 1. 拉取期间切换到 B：返回结果不得并入 B。
+  let gate = deferred();
+  api.fetchModels = async request => { calls.fetch.push(request); await gate.promise; return { ok: true, models: ['a-new'] }; };
+  await dialog.open('p-A');
+  assert.deepStrictEqual(modelIds(), ['a-model']);
+  $('ai-models-fetch').click(); await settle();
+  await switchTo('p-B');
+  assert.strictEqual($('ai-provider-name').value, 'B');
+  gate.resolve(); await settle();
+  assert.deepStrictEqual(modelIds(), [], 'B 的模型列表不应含 A 的拉取结果');
+  assert.strictEqual($('ai-settings-msg').hidden, true, '草稿已切换，不提示拉取结果');
+
+  // 2. 拉取期间关闭对话框：返回后不报错。
+  gate = deferred();
+  await switchTo('p-A');
+  $('ai-models-fetch').click(); await settle();
+  assert.strictEqual(dialog.close(), true);
+  gate.resolve(); await settle();
+  assert.strictEqual(dialog.isOpen(), false);
+  assert.deepStrictEqual(unhandled, [], '关闭后异步返回不应抛错');
+
+  // 3. 测试连接期间切换草稿：结果不得提示到 B。
+  gate = deferred();
+  api.testProvider = async request => { calls.test.push(request); await gate.promise; return { ok: true, latencyMs: 1, reply: 'OK' }; };
+  await dialog.open('p-A');
+  $('ai-provider-test').click(); await settle();
+  await switchTo('p-B');
+  gate.resolve(); await settle();
+  assert.strictEqual($('ai-settings-msg').hidden, true, '草稿已切换，不提示测试结果');
+  assert.strictEqual($('ai-provider-name').value, 'B');
+
+  // 4. 保存期间切换草稿：保存已落盘，仍通知面板，界面不拉回 A。
+  gate = deferred();
+  api.saveProvider = async (provider, apiKey) => {
+    calls.save.push({ provider: JSON.parse(JSON.stringify(provider)), apiKey, hasApiKeyArg: apiKey !== undefined });
+    await gate.promise;
+    settings.providers = settings.providers.map(p => p.id === provider.id ? Object.assign({}, p, provider) : p);
+    return { ok: true, provider: settings.providers.find(p => p.id === provider.id) };
+  };
+  await dialog.open('p-A');
+  let changedBefore = calls.changed;
+  $('ai-provider-save').click(); await settle();
+  await switchTo('p-B');
+  gate.resolve(); await settle();
+  assert.strictEqual(calls.changed, changedBefore + 1, '保存已落盘，仍要通知面板');
+  assert.strictEqual($('ai-provider-name').value, 'B', '保存返回后不把界面拉回 A');
+  assert.ok(doc.querySelector('#ai-settings-list button[data-id="p-A"]'), '导航中 A 仍在');
+
+  // 5. 删除期间切换草稿：删除已落盘，仍通知面板，界面不拉回 A。
+  gate = deferred();
+  api.deleteProvider = async id => {
+    calls.del.push(id);
+    await gate.promise;
+    settings.providers = settings.providers.filter(p => p.id !== id);
+    return { ok: true };
+  };
+  await dialog.open('p-A');
+  changedBefore = calls.changed;
+  $('ai-provider-delete').click(); await settle();
+  await switchTo('p-B');
+  gate.resolve(); await settle();
+  assert.strictEqual(calls.changed, changedBefore + 1, '删除已落盘，仍要通知面板');
+  assert.strictEqual($('ai-provider-form').hidden, false, '删除返回后不把界面拉回通用设置');
+  assert.strictEqual($('ai-provider-name').value, 'B');
+  assert.strictEqual($('ai-settings-msg').hidden, true, '草稿已切换，不提示删除结果');
+  assert.strictEqual(doc.querySelector('#ai-settings-list button[data-id="p-A"]'), null, '导航中 A 已移除');
+
+  // 6. 保存期间关闭对话框：返回后不报错，仍通知面板。
+  gate = deferred();
+  await dialog.open('p-B');
+  changedBefore = calls.changed;
+  $('ai-provider-save').click(); await settle();
+  assert.strictEqual(dialog.close(), true);
+  gate.resolve(); await settle();
+  assert.strictEqual(calls.changed, changedBefore + 1, '关闭后保存返回仍要通知面板');
+  assert.strictEqual(dialog.isOpen(), false);
+  process.off('unhandledRejection', onUnhandled);
+  assert.deepStrictEqual(unhandled, [], '关闭后异步返回不应抛错');
   console.log('AI 设置对话框检查通过');
 })().catch(e => { console.error(e); process.exit(1); });
