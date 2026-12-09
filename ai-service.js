@@ -1,13 +1,16 @@
 'use strict';
-/* AI 助手主进程服务：探测本机 agent、无头启动、超时与取消、设置持久化。agent 只在这里启动。 */
+/* AI 助手主进程服务：探测本机 agent、无头启动 CLI 或直连模型服务商、超时与取消、设置与服务商管理。
+ * agent 进程与服务商请求只在这里发起；API Key 只在主进程解密，不回传渲染层。 */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const childProcess = require('child_process');
 const protocol = require('./src/ai-protocol');
 const { resolveCommand } = require('./ai-adapters/resolve');
+const createSettingsStore = require('./ai-settings');
+const createRunner = require('./ai-providers/http-runner');
 const DEFAULT_ADAPTERS = { claude: require('./ai-adapters/claude'), codex: require('./ai-adapters/codex') };
-const DEFAULT_SETTINGS = { defaultAgent: 'claude', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false };
+const UNSUPPORTED = '当前环境不支持直连模型服务商';
 
 module.exports = function (ipcMain, options) {
   const adapters = options.adapters || DEFAULT_ADAPTERS;
@@ -16,8 +19,11 @@ module.exports = function (ipcMain, options) {
   const execFile = options.execFile || childProcess.execFile;
   const baseEnv = options.env || process.env;
   const log = options.log || function () {};
+  const store = createSettingsStore({ app: options.app, dir: __dirname, cliIds: Object.keys(adapters), safeStorage: options.safeStorage, log: log });
+  const runner = options.fetch ? createRunner({ fetch: options.fetch }) : null;
   let active = null;
 
+  function has(obj, key) { return !!obj && Object.prototype.hasOwnProperty.call(obj, key); }
   function trusted(event) { return !options.isTrustedSender || options.isTrustedSender(event); }
   function childEnv() {
     const env = {};
@@ -41,49 +47,6 @@ module.exports = function (ipcMain, options) {
     if (win && !(win.isDestroyed && win.isDestroyed()) && win.webContents) win.webContents.send('ai-event', event);
   }
 
-  // ---------- 设置：与自定义组件相同的目录兜底顺序 ----------
-  function settingPaths() {
-    const result = [];
-    ['userData', 'documents', 'temp'].forEach(function (name) {
-      try { result.push(path.join(options.app.getPath(name), name === 'userData' ? 'ai-settings.json' : 'proto-editor-ai-settings.json')); } catch (e) { /* 该目录不可用时跳过。 */ }
-    });
-    result.push(path.join(__dirname, 'ai-settings.json'));
-    return result;
-  }
-  function validSettings(value) {
-    return value && Object.prototype.hasOwnProperty.call(adapters, value.defaultAgent) &&
-      Number.isInteger(value.timeoutMs) && value.timeoutMs >= 1000 && value.timeoutMs <= 3600000 &&
-      Number.isInteger(value.wholePageTimeoutMs) && value.wholePageTimeoutMs >= 1000 && value.wholePageTimeoutMs <= 3600000 &&
-      typeof value.privacyAcknowledged === 'boolean';
-  }
-  let memorySettings = null;
-  function loadSettings() {
-    if (memorySettings) return Object.assign({}, memorySettings);
-    const paths = settingPaths();
-    for (let i = 0; i < paths.length; i++) {
-      try {
-        const value = Object.assign({}, DEFAULT_SETTINGS, JSON.parse(fs.readFileSync(paths[i], 'utf8')));
-        if (validSettings(value)) { memorySettings = value; return Object.assign({}, value); }
-      } catch (e) { /* 文件不存在或无效时检查下一个位置。 */ }
-    }
-    return Object.assign({}, DEFAULT_SETTINGS);
-  }
-  function saveSettings(partial) {
-    const next = Object.assign(loadSettings(), partial || {});
-    if (!validSettings(next)) return { ok: false, error: 'AI 设置无效：超时需在 1–3600 秒之间，agent 需为 claude 或 codex' };
-    const paths = settingPaths(); let error = '';
-    for (let i = 0; i < paths.length; i++) {
-      try {
-        fs.mkdirSync(path.dirname(paths[i]), { recursive: true });
-        fs.writeFileSync(paths[i], JSON.stringify(next, null, 2), 'utf8');
-        memorySettings = next;
-        return { ok: true, settings: Object.assign({}, next) };
-      } catch (e) { error = String(e.message || e); }
-    }
-    memorySettings = next;
-    return { ok: true, settings: Object.assign({}, next), warning: 'AI 设置无法写入磁盘，仅本次运行有效：' + error };
-  }
-
   // ---------- 进程生命周期 ----------
   function killTree(child) {
     if (!child || child.exitCode !== null) return;
@@ -96,6 +59,97 @@ module.exports = function (ipcMain, options) {
     } catch (e) { try { child.kill('SIGKILL'); } catch (ignored) { /* 已退出。 */ } }
   }
   function removeQuietly(target) { try { fs.rmSync(target, { recursive: true, force: true }); } catch (e) { log('清理 AI 工作目录失败: ' + e.message); } }
+
+  // ---------- 请求生命周期：同一时间一个请求；结果、错误、超时、取消都只发一次事件 ----------
+  function track(id, label, timeoutMs) {
+    const entry = { id: id, finished: false, timer: null, cancel: function () {}, onFinish: function () {}, pid: function () { return 0; } };
+    entry.finish = function (result) {
+      if (active !== entry || entry.finished) return;
+      entry.finished = true; clearTimeout(entry.timer); active = null;
+      entry.onFinish(result);
+      emit(Object.assign({ requestId: id }, result));
+    };
+    entry.deliver = function (result) {
+      if (result.type !== 'progress') { entry.finish(result); return; }
+      if (active === entry && !entry.finished) emit({ requestId: id, type: 'progress', text: result.text });
+    };
+    active = entry;
+    entry.timer = setTimeout(function () {
+      entry.finish({ type: 'error', code: 'timeout', message: label + ' 超时（' + Math.round(timeoutMs / 1000) + ' 秒）' });
+    }, timeoutMs);
+    return entry;
+  }
+
+  function startCli(id, agentId, schema, prompt) {
+    const adapter = adapters[agentId];
+    const target = resolveAgent(agentId);
+    if (!target) return { ok: false, code: 'missing', error: adapter.label + ' 未安装或不在 PATH 中' };
+    const root = path.join(options.app.getPath('userData'), 'ai-work');
+    const workDir = path.join(root, id), schemaFile = path.join(root, id + '.schema.json');
+    try {
+      fs.mkdirSync(workDir, { recursive: true });
+      if (adapter.needsSchemaFile) fs.writeFileSync(schemaFile, JSON.stringify(schema), 'utf8');
+    } catch (e) { return { ok: false, code: 'spawn', error: '无法创建 AI 工作目录：' + e.message }; }
+    let child;
+    try {
+      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir })), {
+        cwd: workDir, env: childEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) {
+      removeQuietly(workDir); removeQuietly(schemaFile);
+      return { ok: false, code: 'spawn', error: '无法启动 ' + adapter.label + '：' + e.message };
+    }
+    const parser = adapter.createParser();
+    let buffer = '', stderr = '';
+    const entry = track(id, adapter.label, store.load().timeoutMs);
+    entry.pid = function () { return child.pid; };
+    entry.cancel = function () { killTree(child); };
+    entry.onFinish = function (result) {
+      if (result.type === 'error') {
+        if (result.code !== 'cancelled') log('AI 请求失败（' + adapter.id + '）：' + result.message + (stderr ? ' | stderr: ' + stderr : ''));
+        killTree(child);
+      } else {
+        // 已得到结果但进程迟迟不退出时，给 3 秒收尾后结束。
+        setTimeout(function () { killTree(child); }, 3000).unref();
+      }
+    };
+    // Windows 不能删除仍被进程用作工作目录的文件夹，清理放到进程关闭之后。
+    function cleanup() { removeQuietly(workDir); removeQuietly(schemaFile); }
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', function (chunk) {
+      buffer += chunk;
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index).trim(); buffer = buffer.slice(index + 1);
+        if (line) parser.line(line).forEach(entry.deliver);
+      }
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', function (chunk) { stderr = (stderr + chunk).slice(-2048); });
+    child.on('error', function (e) { entry.finish({ type: 'error', code: 'spawn', message: '无法启动 ' + adapter.label + '：' + e.message }); cleanup(); });
+    child.on('close', function (code) {
+      if (buffer.trim()) parser.line(buffer.trim()).forEach(entry.deliver);
+      buffer = '';
+      parser.end(code, stderr).forEach(entry.deliver);
+      cleanup();
+    });
+    child.stdin.on('error', function () { /* 进程提前退出时写入 stdin 会报错，由 close 事件统一处理。 */ });
+    child.stdin.end(prompt, 'utf8');
+    return { ok: true, requestId: id };
+  }
+
+  function startProvider(id, provider, model, schema, prompt) {
+    if (!runner) return { ok: false, code: 'spawn', error: UNSUPPORTED };
+    const entry = track(id, provider.name + ' · ' + model, store.load().timeoutMs);
+    const handle = runner.chat({ provider: provider, key: store.getKey(provider.id), model: model, prompt: prompt, schema: schema,
+      onEvent: function (event) { entry.deliver(event); } });
+    entry.cancel = handle.cancel;
+    entry.onFinish = function (result) {
+      if (result.type !== 'error') return;
+      handle.cancel();
+      if (result.code !== 'cancelled') log('AI 请求失败（' + provider.name + ' / ' + model + '）：' + result.code + ' ' + result.message);
+    };
+    return { ok: true, requestId: id };
+  }
 
   ipcMain.handle('ai-detect', async function (event) {
     if (!trusted(event)) return { agents: [] };
@@ -119,97 +173,75 @@ module.exports = function (ipcMain, options) {
   ipcMain.handle('ai-run', async function (event, payload) {
     if (!trusted(event)) return { ok: false, code: 'denied', error: '拒绝访问' };
     if (active) return { ok: false, code: 'busy', error: '已有 AI 请求正在运行' };
-    const adapter = payload && Object.prototype.hasOwnProperty.call(adapters, payload.agent) ? adapters[payload.agent] : null;
-    if (!adapter) return { ok: false, code: 'agent', error: '未知的 agent' };
+    const target = payload && payload.target;
+    let provider = null;
+    if (target && target.type === 'provider' && typeof target.providerId === 'string' && typeof target.model === 'string') {
+      provider = store.getProvider(target.providerId);
+      if (!provider || !provider.models.some(function (m) { return m.id === target.model; })) {
+        return { ok: false, code: 'agent', error: '模型不存在，请在 AI 设置中检查服务商' + (provider ? '「' + provider.name + '」' : '') };
+      }
+    } else if (!(target && target.type === 'cli' && has(adapters, target.id))) {
+      return { ok: false, code: 'agent', error: '未知的 agent 或模型' };
+    }
     let schema;
     try { schema = protocol.schemaFor(payload.mode); } catch (e) { return { ok: false, code: 'mode', error: e.message }; }
     if (typeof payload.prompt !== 'string' || !payload.prompt || payload.prompt.length > 400000) return { ok: false, code: 'prompt', error: '提示词为空或过长' };
-    const target = resolveAgent(payload.agent);
-    if (!target) return { ok: false, code: 'missing', error: adapter.label + ' 未安装或不在 PATH 中' };
     const id = crypto.randomBytes(8).toString('hex');
-    const root = path.join(options.app.getPath('userData'), 'ai-work');
-    const workDir = path.join(root, id), schemaFile = path.join(root, id + '.schema.json');
-    try {
-      fs.mkdirSync(workDir, { recursive: true });
-      if (adapter.needsSchemaFile) fs.writeFileSync(schemaFile, JSON.stringify(schema), 'utf8');
-    } catch (e) { return { ok: false, code: 'spawn', error: '无法创建 AI 工作目录：' + e.message }; }
-    const timeoutMs = loadSettings().timeoutMs;
-    let child;
-    try {
-      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir })), {
-        cwd: workDir, env: childEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch (e) {
-      removeQuietly(workDir); removeQuietly(schemaFile);
-      return { ok: false, code: 'spawn', error: '无法启动 ' + adapter.label + '：' + e.message };
-    }
-    const parser = adapter.createParser();
-    let buffer = '', stderr = '';
-    active = { id: id, child: child, finished: false, timer: null };
-    function finish(result) {
-      if (!active || active.id !== id || active.finished) return;
-      active.finished = true; clearTimeout(active.timer);
-      if (result.type === 'error') {
-        log('AI 请求失败（' + adapter.id + '）：' + result.message + (stderr ? ' | stderr: ' + stderr : ''));
-        killTree(child);
-      } else {
-        // 已得到结果但进程迟迟不退出时，给 3 秒收尾后结束。
-        setTimeout(function () { killTree(child); }, 3000).unref();
-      }
-      active = null;
-      emit(Object.assign({ requestId: id }, result));
-    }
-    // Windows 不能删除仍被进程用作工作目录的文件夹，清理放到进程关闭之后。
-    function cleanup() { removeQuietly(workDir); removeQuietly(schemaFile); }
-    function deliver(result) {
-      if (result.type === 'progress') emit({ requestId: id, type: 'progress', text: result.text });
-      else finish(result);
-    }
-    active.timer = setTimeout(function () {
-      finish({ type: 'error', code: 'timeout', message: adapter.label + ' 超时（' + Math.round(timeoutMs / 1000) + ' 秒）' });
-    }, timeoutMs);
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', function (chunk) {
-      buffer += chunk;
-      let index;
-      while ((index = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, index).trim(); buffer = buffer.slice(index + 1);
-        if (line) parser.line(line).forEach(deliver);
-      }
-    });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', function (chunk) { stderr = (stderr + chunk).slice(-2048); });
-    child.on('error', function (e) { finish({ type: 'error', code: 'spawn', message: '无法启动 ' + adapter.label + '：' + e.message }); cleanup(); });
-    child.on('close', function (code) {
-      if (buffer.trim()) parser.line(buffer.trim()).forEach(deliver);
-      buffer = '';
-      parser.end(code, stderr).forEach(deliver);
-      cleanup();
-    });
-    child.stdin.on('error', function () { /* 进程提前退出时写入 stdin 会报错，由 close 事件统一处理。 */ });
-    child.stdin.end(payload.prompt, 'utf8');
-    return { ok: true, requestId: id };
+    return provider ? startProvider(id, provider, target.model, schema, payload.prompt) : startCli(id, target.id, schema, payload.prompt);
   });
 
   ipcMain.handle('ai-cancel', async function (event, payload) {
     if (!trusted(event) || !active || !payload || payload.requestId !== active.id) return { ok: false };
     const current = active;
-    killTree(current.child);
-    if (active === current && !current.finished) {
-      current.finished = true; clearTimeout(current.timer); active = null;
-      emit({ requestId: current.id, type: 'error', code: 'cancelled', message: '已取消' });
-    }
+    current.cancel();
+    current.finish({ type: 'error', code: 'cancelled', message: '已取消' });
     return { ok: true };
   });
 
-  ipcMain.handle('ai-get-settings', async function (event) { return trusted(event) ? loadSettings() : null; });
+  ipcMain.handle('ai-get-settings', async function (event) { return trusted(event) ? store.view() : null; });
   ipcMain.handle('ai-save-settings', async function (event, partial) {
     if (!trusted(event)) return { ok: false, error: '拒绝访问' };
     const allowed = {};
     // 隐私同意只能经 ai-confirm-privacy 的确认对话框写入，渲染层不能直接设置。
-    ['defaultAgent', 'timeoutMs', 'wholePageTimeoutMs'].forEach(function (key) {
-      if (partial && Object.prototype.hasOwnProperty.call(partial, key)) allowed[key] = partial[key];
-    });
-    return saveSettings(allowed);
+    ['defaultTarget', 'timeoutMs', 'wholePageTimeoutMs'].forEach(function (key) { if (has(partial, key)) allowed[key] = partial[key]; });
+    return store.saveGeneral(allowed);
+  });
+  ipcMain.handle('ai-save-provider', async function (event, payload) {
+    if (!trusted(event)) return { ok: false, error: '拒绝访问' };
+    return store.saveProvider(payload && payload.provider, has(payload, 'apiKey') ? payload.apiKey : undefined);
+  });
+  ipcMain.handle('ai-delete-provider', async function (event, payload) {
+    if (!trusted(event)) return { ok: false, error: '拒绝访问' };
+    return store.deleteProvider(payload && payload.id);
+  });
+  // 对话框里尚未保存的草稿也能拉取模型和测试；Key 取参数里的新值，否则取已保存的值。
+  function draftOf(payload) {
+    const draft = payload && payload.draft;
+    if (!draft || (draft.protocol !== 'openai' && draft.protocol !== 'anthropic')) return { error: '协议无效' };
+    const urlError = createSettingsStore.validBaseUrl(draft.baseUrl);
+    if (urlError) return { error: urlError };
+    const params = createSettingsStore.normalizeParams({ headers: draft.headers });
+    if (params.error) return { error: params.error };
+    let key = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
+    if (!key && typeof payload.providerId === 'string') key = store.getKey(payload.providerId);
+    const name = typeof draft.name === 'string' && draft.name.trim() ? draft.name.trim().slice(0, 40) : '服务商';
+    return { input: { name: name, protocol: draft.protocol, baseUrl: draft.baseUrl.trim(), headers: params.params.headers, key: key } };
+  }
+  ipcMain.handle('ai-fetch-models', async function (event, payload) {
+    if (!trusted(event)) return { ok: false, code: 'denied', error: '拒绝访问' };
+    if (!runner) return { ok: false, code: 'spawn', error: UNSUPPORTED };
+    const draft = draftOf(payload);
+    if (draft.error) return { ok: false, code: 'invalid', error: draft.error };
+    return runner.listModels(draft.input);
+  });
+  ipcMain.handle('ai-test-provider', async function (event, payload) {
+    if (!trusted(event)) return { ok: false, code: 'denied', error: '拒绝访问' };
+    if (!runner) return { ok: false, code: 'spawn', error: UNSUPPORTED };
+    const draft = draftOf(payload);
+    if (draft.error) return { ok: false, code: 'invalid', error: draft.error };
+    const model = typeof payload.model === 'string' ? payload.model.trim() : '';
+    if (!model) return { ok: false, code: 'invalid', error: '请先拉取或手动添加一个模型' };
+    return runner.testProvider(Object.assign({ model: model }, draft.input));
   });
   ipcMain.handle('ai-confirm-pending', async function (event, label) {
     if (!trusted(event) || !options.dialog) return 'cancel';
@@ -222,15 +254,16 @@ module.exports = function (ipcMain, options) {
     if (!trusted(event) || !options.dialog) return false;
     const result = await options.dialog.showMessageBox(options.getWindow && options.getWindow(), {
       type: 'info', buttons: ['继续', '取消'], defaultId: 0, cancelId: 1, noLink: true,
-      message: 'AI 助手会把所选元件的 HTML 和页面概要发送给所选 agent 的服务商处理',
-      detail: 'Claude Code：内置工具和 MCP 全部禁用。\nCodex：只启用只读沙箱，限制写入，但仍可能读取本机文件，并可能加载你的全局配置。\nagent 使用你在本机已登录的账号。确认后不再提示。' });
+      message: 'AI 助手会把所选元件的 HTML 和页面概要发送给所选 agent 或模型服务商处理',
+      detail: 'Claude Code：内置工具和 MCP 全部禁用。\nCodex：只启用只读沙箱，限制写入，但仍可能读取本机文件，并可能加载你的全局配置。\n' +
+        '本机 agent 使用你在本机已登录的账号；直连模型服务商时，内容会发送到你填写的 Base URL，并使用你提供的 API Key。确认后不再提示。' });
     if (result.response !== 0) return false;
-    saveSettings({ privacyAcknowledged: true });
+    store.saveGeneral({ privacyAcknowledged: true });
     return true;
   });
 
   return {
-    cancelAll: function () { if (active) { killTree(active.child); clearTimeout(active.timer); active = null; } },
-    activePid: function () { return active && active.child ? active.child.pid : 0; }
+    cancelAll: function () { if (active) { const current = active; active = null; clearTimeout(current.timer); current.cancel(); } },
+    activePid: function () { return active ? active.pid() : 0; }
   };
 };

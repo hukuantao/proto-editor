@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, net, safeStorage } = require('electron');
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
@@ -38,6 +38,9 @@ function isEditorMainFrame(event) {
 const aiService = require('./ai-service')(ipcMain, {
   app: app, log: logLine, dialog: dialog, getWindow: function () { return mainWindow; },
   isTrustedSender: isEditorMainFrame,
+  // 直连模型服务商走 Chromium 网络栈，自动使用系统代理；API Key 用系统钥匙串加密保存。
+  fetch: function (url, init) { return net.fetch(url, init); },
+  safeStorage: safeStorage,
   // 测试覆盖 PE_AI_AGENT_OVERRIDE 只在未打包的开发环境生效。
   allowAgentOverride: !app.isPackaged
 });

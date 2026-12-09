@@ -63,6 +63,11 @@ contextBridge.exposeInMainWorld('pe', {
     saveSettings: (settings) => ipcRenderer.invoke('ai-save-settings', settings),
     confirmPending: (label) => ipcRenderer.invoke('ai-confirm-pending', label),
     confirmPrivacy: () => ipcRenderer.invoke('ai-confirm-privacy'),
+    // apiKey：字符串替换、null 清除、不传保持不变（不传时不放进参数，避免序列化差异）。
+    saveProvider: (provider, apiKey) => ipcRenderer.invoke('ai-save-provider', apiKey === undefined ? { provider } : { provider, apiKey }),
+    deleteProvider: (id) => ipcRenderer.invoke('ai-delete-provider', { id }),
+    fetchModels: (request) => ipcRenderer.invoke('ai-fetch-models', request),
+    testProvider: (request) => ipcRenderer.invoke('ai-test-provider', request),
     onEvent: (callback) => ipcRenderer.on('ai-event', (_event, value) => callback(value))
   }
 });

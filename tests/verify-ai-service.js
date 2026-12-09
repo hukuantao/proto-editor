@@ -30,13 +30,13 @@ function waitTerminal(events, id, ms) {
 function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return false; } }
 (async function () {
   const s = makeService();
-  assert.strictEqual((await s.handlers['ai-run']('stranger', { agent: 'claude', mode: 'edit', prompt: 'x' })).code, 'denied');
-  assert.strictEqual((await s.handlers['ai-run']('trusted', { agent: 'nope', mode: 'edit', prompt: 'x' })).code, 'agent');
-  assert.strictEqual((await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'zzz', prompt: 'x' })).code, 'mode');
-  assert.strictEqual((await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: '' })).code, 'prompt');
+  assert.strictEqual((await s.handlers['ai-run']('stranger', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'x' })).code, 'denied');
+  assert.strictEqual((await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'nope' }, mode: 'edit', prompt: 'x' })).code, 'agent');
+  assert.strictEqual((await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'zzz', prompt: 'x' })).code, 'mode');
+  assert.strictEqual((await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: '' })).code, 'prompt');
 
   // 成功：结果来自 structured_output；子进程环境移除 ELECTRON_RUN_AS_NODE；工作目录为空目录并在结束后删除。
-  let run = await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'FAKE_MODE:env 改成圆角' });
+  let run = await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'FAKE_MODE:env 改成圆角' });
   assert.ok(run.ok && /^[a-f0-9]{16}$/.test(run.requestId));
   let done = await waitTerminal(s.events, run.requestId);
   assert.strictEqual(done.type, 'result');
@@ -48,8 +48,8 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
   assert.ok(!fs.existsSync(path.join(dir, 'ai-work', run.requestId)), '工作目录已清理');
 
   // 忙碌与取消：取消后进程被结束。
-  run = await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'FAKE_MODE:hang' });
-  assert.strictEqual((await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'x' })).code, 'busy');
+  run = await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'FAKE_MODE:hang' });
+  assert.strictEqual((await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'x' })).code, 'busy');
   await new Promise(r => setTimeout(r, 300));
   const pid = s.service.activePid();
   assert.ok(pid && alive(pid));
@@ -62,27 +62,28 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
   // 超时：设置最小 1 秒。
   assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { timeoutMs: 10 })).ok, false, '超时低于 1 秒被拒绝');
   assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { timeoutMs: 1000 })).ok, true);
-  run = await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'FAKE_MODE:hang' });
+  run = await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'FAKE_MODE:hang' });
   done = await waitTerminal(s.events, run.requestId, 5000);
   assert.deepStrictEqual([done.type, done.code], ['error', 'timeout']);
   assert.match(done.message, /超时（1 秒）/);
   await s.handlers['ai-save-settings']('trusted', { timeoutMs: 240000 });
 
   // 非零退出与未登录。
-  run = await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'FAKE_MODE:fail' });
+  run = await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'FAKE_MODE:fail' });
   done = await waitTerminal(s.events, run.requestId);
   assert.deepStrictEqual([done.type, done.code], ['error', 'exit']);
   assert.match(done.message, /退出码 3/);
   assert.ok(s.logs.some(m => /fake failure/.test(m)), 'stderr 写入日志');
-  run = await s.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'FAKE_MODE:auth' });
+  run = await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'FAKE_MODE:auth' });
   assert.strictEqual((await waitTerminal(s.events, run.requestId)).code, 'auth');
 
   // 设置持久化与默认值。
   const settings = await s.handlers['ai-get-settings']('trusted');
-  assert.deepStrictEqual(settings, { defaultAgent: 'claude', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false });
-  assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { defaultAgent: 'codex' })).settings.defaultAgent, 'codex');
-  assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { defaultAgent: 'evil' })).ok, false);
-  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'ai-settings.json'), 'utf8')).defaultAgent, 'codex');
+  assert.deepStrictEqual(settings, { version: 2, defaultTarget: { type: 'cli', id: 'claude' }, timeoutMs: 240000, wholePageTimeoutMs: 600000,
+    privacyAcknowledged: false, keyStorage: 'session', providers: [] });
+  assert.deepStrictEqual((await s.handlers['ai-save-settings']('trusted', { defaultTarget: { type: 'cli', id: 'codex' } })).settings.defaultTarget, { type: 'cli', id: 'codex' });
+  assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { defaultTarget: { type: 'cli', id: 'evil' } })).ok, false);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'ai-settings.json'), 'utf8')).defaultTarget, { type: 'cli', id: 'codex' });
   assert.strictEqual(await s.handlers['ai-confirm-pending']('trusted', '保存'), 'discard', '按钮顺序：应用、放弃、取消');
   assert.strictEqual(await s.handlers['ai-confirm-privacy']('trusted'), false);
 
@@ -101,7 +102,7 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
   // 没有覆盖时走解析器；解析失败报告未安装。
   const env = Object.assign({}, process.env); delete env.PE_AI_AGENT_OVERRIDE;
   const missing = makeService({ env, resolve: () => null, execFile: (cmd, args, opts, cb) => cb(new Error('nope')) });
-  assert.strictEqual((await missing.handlers['ai-run']('trusted', { agent: 'codex', mode: 'edit', prompt: 'x' })).code, 'missing');
+  assert.strictEqual((await missing.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'codex' }, mode: 'edit', prompt: 'x' })).code, 'missing');
   const detected = await missing.handlers['ai-detect']('trusted');
   assert.deepStrictEqual(detected.agents.map(a => [a.id, a.available]), [['claude', false], ['codex', false]]);
   const found = makeService({ env, resolve: name => ({ command: name + '.exe', args: [] }), execFile: (cmd, args, opts, cb) => cb(null, cmd === 'claude.exe' ? '2.1.330 (Claude Code)\n' : 'codex-cli 0.167.0\n') });
@@ -109,7 +110,7 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
 
   // 生产默认不读取测试覆盖：未开启 allowAgentOverride（显式传 false）时，环境变量被忽略，只走解析器。
   const guarded = makeService({ allowAgentOverride: false, resolve: () => null });
-  assert.strictEqual((await guarded.handlers['ai-run']('trusted', { agent: 'claude', mode: 'edit', prompt: 'FAKE_MODE:success 不应启动' })).code, 'missing', '未开启覆盖时忽略 PE_AI_AGENT_OVERRIDE');
+  assert.strictEqual((await guarded.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'FAKE_MODE:success 不应启动' })).code, 'missing', '未开启覆盖时忽略 PE_AI_AGENT_OVERRIDE');
   s.service.cancelAll();
   console.log('AI 主进程服务运行、忙碌、取消、超时、退出、设置与探测检查通过');
 })().catch(error => { console.error(error); process.exitCode = 1; });
