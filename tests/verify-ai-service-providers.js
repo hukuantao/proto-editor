@@ -55,6 +55,8 @@ function hang() {
   // 取消：中止请求，只发一次 cancelled。
   let pending = hang(); fetchImpl = pending.fetch;
   run = await s.handlers['ai-run']('trusted', { target, mode: 'edit', prompt: 'x' });
+  // 请求延后到回复之后才发起；等它真正发出后再取消，保证测的是中止进行中的请求。
+  await new Promise(r => setTimeout(r, 20));
   assert.strictEqual((await s.handlers['ai-run']('trusted', { target, mode: 'edit', prompt: 'x' })).code, 'busy');
   assert.deepStrictEqual(await s.handlers['ai-cancel']('trusted', { requestId: run.requestId }), { ok: true });
   assert.strictEqual(pending.signal.aborted, true);
@@ -99,5 +101,47 @@ function hang() {
   // 删除服务商后无法再运行。
   assert.strictEqual((await s.handlers['ai-delete-provider']('trusted', { id })).ok, true);
   assert.strictEqual((await s.handlers['ai-run']('trusted', { target, mode: 'edit', prompt: 'x' })).code, 'agent');
+  // 回复先于任何事件：同步抛错的 fetch 只产生一个终态事件，结束后 active 清空；回复前取消不发起请求。
+  {
+    const seq = [], handlers2 = {}, logs2 = [];
+    let fetchMode = 'throw', fetchCount = 0;
+    require('../ai-service')({ handle(name, fn) { handlers2[name] = fn; }, on() {} }, {
+      app: { getPath: () => dir }, log: m => logs2.push(m), safeStorage,
+      getWindow: () => ({ isDestroyed: () => false, webContents: { send: (channel, event) => seq.push(event) } }),
+      isTrustedSender: e => e === 'trusted',
+      fetch: () => { fetchCount++; if (fetchMode === 'throw') throw new TypeError('同步失败'); return new Promise(() => {}); },
+      dialog: { showMessageBox: async () => ({ response: 1 }) } });
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const saved2 = await handlers2['ai-save-provider']('trusted', { provider: { name: 'SyncFail', protocol: 'openai', baseUrl: 'https://api.example.com/v1',
+      models: [{ id: 'm2', enabled: true }], params: {} }, apiKey: 'sk-sync-0003' });
+    assert.strictEqual(saved2.ok, true, saved2.error);
+    const target2 = { type: 'provider', providerId: saved2.provider.id, model: 'm2' };
+
+    const reply = await handlers2['ai-run']('trusted', { target: target2, mode: 'edit', prompt: 'x' });
+    seq.push('reply');
+    assert.strictEqual(reply.ok, true, reply.error);
+    await sleep(50);
+    assert.strictEqual(seq[0], 'reply', 'ai-run 的回复必须先于任何事件');
+    const terminal = seq.filter(e => typeof e === 'object' && e.requestId === reply.requestId && e.type !== 'progress');
+    assert.deepStrictEqual(terminal.map(e => [e.type, e.code]), [['error', 'network']], '只发一个终态事件');
+    assert.ok(!JSON.stringify(seq).includes('sk-sync-0003'), '事件不含 Key');
+
+    // 终态后 active 已清空：下一次运行不会报 busy。
+    seq.length = 0;
+    const again = await handlers2['ai-run']('trusted', { target: target2, mode: 'edit', prompt: 'x' });
+    assert.strictEqual(again.ok, true, again.code + ' ' + again.error);
+    await sleep(50);
+    assert.strictEqual(seq.filter(e => typeof e === 'object' && e.type !== 'progress').length, 1, '第二次运行也只有一个终态');
+
+    // 回复前取消：延后启动时发现已结束，不发起请求，只发一次 cancelled。
+    fetchMode = 'hang';
+    const before = fetchCount;
+    seq.length = 0;
+    const third = await handlers2['ai-run']('trusted', { target: target2, mode: 'edit', prompt: 'x' });
+    assert.deepStrictEqual(await handlers2['ai-cancel']('trusted', { requestId: third.requestId }), { ok: true });
+    await sleep(50);
+    assert.strictEqual(fetchCount, before, '回复前取消不发起请求');
+    assert.deepStrictEqual(seq.filter(e => typeof e === 'object' && e.requestId === third.requestId && e.type !== 'progress').map(e => e.code), ['cancelled']);
+  }
   console.log('AI 服务商主进程服务检查通过');
 })().catch(e => { console.error(e); process.exit(1); });

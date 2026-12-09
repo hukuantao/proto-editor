@@ -140,14 +140,26 @@ module.exports = function (ipcMain, options) {
   function startProvider(id, provider, model, schema, prompt) {
     if (!runner) return { ok: false, code: 'spawn', error: UNSUPPORTED };
     const entry = track(id, provider.name + ' · ' + model, store.load().timeoutMs);
-    const handle = runner.chat({ provider: provider, key: store.getKey(provider.id), model: model, prompt: prompt, schema: schema,
-      onEvent: function (event) { entry.deliver(event); } });
-    entry.cancel = handle.cancel;
+    let handle = null, cancelRequested = false;
+    entry.cancel = function () { cancelRequested = true; if (handle) handle.cancel(); };
     entry.onFinish = function (result) {
       if (result.type !== 'error') return;
-      handle.cancel();
+      if (handle) handle.cancel();
       if (result.code !== 'cancelled') log('AI 请求失败（' + provider.name + ' / ' + model + '）：' + result.code + ' ' + result.message);
     };
+    // 延后到 ai-run 返回 requestId 之后再发起：同步产生的进度或错误不会先于回复到达渲染层。
+    setImmediate(function () {
+      if (cancelRequested || entry.finished) { entry.finish({ type: 'error', code: 'cancelled', message: '已取消' }); return; }
+      try {
+        handle = runner.chat({ provider: provider, key: store.getKey(provider.id), model: model, prompt: prompt, schema: schema,
+          onEvent: function (event) { entry.deliver(event); } });
+      } catch (e) {
+        // 同步异常不带原始信息，避免错误文本中夹带 Key；详细分类由 onFinish 写入日志。
+        entry.finish({ type: 'error', code: 'agent', message: '无法发起服务商请求' });
+        return;
+      }
+      if (entry.finished || cancelRequested) handle.cancel();
+    });
     return { ok: true, requestId: id };
   }
 
