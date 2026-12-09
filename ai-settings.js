@@ -8,6 +8,8 @@ const crypto = require('crypto');
 const STRUCTURED = ['auto', 'json_schema', 'json_object', 'off'];
 const FORBIDDEN_HEADERS = ['host', 'content-length', 'content-type', 'connection', 'transfer-encoding', 'cookie', 'authorization', 'x-api-key', 'api-key'];
 const CONTROL = /[\u0000-\u001f\u007f]/;
+// 头名疑似携带密钥（如 X-Api-Token）也拒绝，避免密钥明文写入设置文件或返回渲染层。
+const SECRET_HEADER = /auth|token|secret|key|password|credential|signature|cookie/i;
 const MAX_PROVIDERS = 50, MAX_MODELS = 2000;
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -17,6 +19,8 @@ function validKey(key) { return typeof key === 'string' && key.length >= 1 && ke
 
 function validBaseUrl(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 500) return 'Base URL 不能为空且不超过 500 个字符';
+  // 空的 ? 与 # 也要拒绝：URL 解析后查询串为空，拼接路径时会得到 …/v1?/chat/completions。
+  if (/[?#]/.test(value.trim())) return 'Base URL 不能包含查询参数或 #';
   let url;
   try { url = new URL(value.trim()); } catch (e) { return 'Base URL 不是有效的网址'; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'Base URL 只支持 http 或 https';
@@ -41,7 +45,7 @@ function normalizeParams(raw) {
     const name = h && typeof h.name === 'string' ? h.name.trim() : '';
     const value = h && typeof h.value === 'string' ? h.value.trim() : '';
     if (!/^[A-Za-z0-9-]{1,64}$/.test(name)) return { error: '请求头名称无效：' + name };
-    if (FORBIDDEN_HEADERS.indexOf(name.toLowerCase()) >= 0) return { error: '不能自定义请求头 ' + name + '（密钥请填在 API Key 中）' };
+    if (FORBIDDEN_HEADERS.indexOf(name.toLowerCase()) >= 0 || SECRET_HEADER.test(name)) return { error: '不能自定义请求头 ' + name + '（密钥请填在 API Key 中）' };
     if (value.length > 1000 || CONTROL.test(value)) return { error: '请求头 ' + name + ' 的值过长或包含换行' };
     out.push({ name: name, value: value });
   }
@@ -78,6 +82,11 @@ module.exports = function createSettingsStore(options) {
   let memory = null;
 
   function encryption() { try { return !!(safe && safe.isEncryptionAvailable()); } catch (e) { return false; } }
+  // 加密失败（包括 safeStorage 抛错）时返回空串，由调用方退回会话内存，不把异常抛给 IPC。
+  function encryptKey(key) {
+    if (!encryption()) return '';
+    try { return safe.encryptString(key).toString('base64'); } catch (e) { return ''; }
+  }
   // 与自定义组件相同的目录兜底顺序。
   function paths() {
     const result = [];
@@ -216,8 +225,9 @@ module.exports = function createSettingsStore(options) {
     } else {
       const key = typeof apiKey === 'string' ? apiKey.trim() : '';
       if (!validKey(key)) return { ok: false, error: 'API Key 需为 1–1000 个字符且不含空白' };
-      if (encryption()) { provider.apiKey = { encrypted: safe.encryptString(key).toString('base64') }; sessionKeys.delete(provider.id); }
-      else { sessionKeys.set(provider.id, key); warnings.push('系统不支持加密存储，API Key 只在本次运行有效'); }
+      const encrypted = encryptKey(key);
+      if (encrypted) { provider.apiKey = { encrypted: encrypted }; sessionKeys.delete(provider.id); }
+      else { sessionKeys.set(provider.id, key); warnings.push(encryption() ? 'API Key 加密失败，只在本次运行有效' : '系统不支持加密存储，API Key 只在本次运行有效'); }
     }
     const providers = current.providers.slice();
     if (index >= 0) providers[index] = provider; else providers.push(provider);

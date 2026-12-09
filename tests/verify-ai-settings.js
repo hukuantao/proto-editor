@@ -92,4 +92,26 @@ assert.strictEqual(loaded.length, 1);
 assert.strictEqual(loaded[0].hasKey, false);
 assert.match(loaded[0].keyError, /无法解密/);
 assert.strictEqual(store.getKey('p-0000000a'), '');
+// 9. Base URL 中的空 ? 与 # 也必须拒绝（否则拼接 /chat/completions 时会得到 …/v1?/chat/completions）。
+assert.notStrictEqual(createStore.validBaseUrl('https://x.com/v1?'), '', '空 ? 必须拒绝');
+assert.notStrictEqual(createStore.validBaseUrl('https://x.com/v1#'), '', '空 # 必须拒绝');
+assert.match(createStore.validBaseUrl('https://x.com/v1?'), /查询/);
+assert.strictEqual(createStore.validBaseUrl('https://x.com/v1'), '', '正常地址仍然允许');
+assert.strictEqual(store.saveProvider(Object.assign({}, provider, { baseUrl: 'https://x.com/v1?' })).ok, false, '保存时也拒绝空 ?');
+
+// 10. 疑似密钥的请求头名被拒绝；常用的非密钥请求头仍然允许。
+assert.match(createStore.normalizeParams({ headers: [{ name: 'X-Api-Token', value: 'abc' }] }).error, /API Key/);
+['HTTP-Referer', 'X-Title', 'anthropic-beta', 'OpenAI-Organization', 'User-Agent'].forEach(function (name) {
+  assert.ok(createStore.normalizeParams({ headers: [{ name: name, value: 'v' }] }).params, name + ' 应当允许');
+});
+
+// 11. 系统报告可加密，但加密调用抛错：退回会话内存，不把异常抛给调用方。
+dir = tempDir();
+const throwing = Object.assign(fakeSafe(true), { encryptString: () => { throw new Error('boom'); } });
+store = make(dir, throwing);
+saved = store.saveProvider(provider, 'sk-throw-key-0002');
+assert.strictEqual(saved.ok, true, saved.error);
+assert.match(saved.warning, /只在本次运行有效/);
+assert.strictEqual(store.getKey(saved.provider.id), 'sk-throw-key-0002', '会话内可用');
+assert.ok(!fs.readFileSync(path.join(dir, 'ai-settings.json'), 'utf8').includes('sk-throw-key'), '文件里没有明文 Key');
 console.log('AI 设置存储检查通过');
