@@ -42,7 +42,7 @@ app.whenReady().then(async function () {
   await view.executeJavaScript('document.querySelector("#btn").click()');
   await waitFor('选中按钮', () => run('!!document.querySelector(\'#sel-tag button[data-selector="#btn"]\')'));
   await run('document.querySelector("#inspector-tab-ai").click()');
-  await waitFor('agent 就绪', () => run('document.querySelector("#ai-agent").value === "claude"'));
+  await waitFor('agent 就绪', () => run('document.querySelector("#ai-agent").value === "cli:claude"'));
   async function ask(text) {
     await run(`(function(){ var i=document.querySelector('#ai-input'); i.value=${JSON.stringify(text)}; document.querySelector('#ai-send').click(); })()`);
     await waitFor('AI 预览', async () => await radius() === '12px' && await run('!document.querySelector("#ai-apply").hidden'));
