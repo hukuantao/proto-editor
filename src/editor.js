@@ -35,6 +35,7 @@
   // shortcuts.js 未加载时仍用这份兜底表，保证设置窗口不会因为缺脚本而白屏。
   var shortcutLib = window.PEShortcuts || null;
   var SHORTCUT_FALLBACK = [
+    { action: 'new', label: '新建原型', description: '创建并编辑空白 HTML 原型', default: 'CmdOrCtrl+N' },
     { action: 'open', label: '打开原型…', description: '选择要编辑的 HTML 原型文件', default: 'CmdOrCtrl+O' },
     { action: 'save', label: '保存并覆盖', description: '写回原文件，写入前生成 .bak 备份', default: 'CmdOrCtrl+S' },
     { action: 'save-as', label: '另存为…', description: '把当前改动另存为新文件', default: 'CmdOrCtrl+Shift+S' },
@@ -305,7 +306,15 @@
   });
 
   function send(cmd) {
-    if (wv.send && !navigationAway) wv.send('pe-command', cmd);
+    if (!wv.send || navigationAway) return false;
+    try {
+      wv.send('pe-command', cmd);
+      return true;
+    } catch (e) {
+      // 首次加载前没有可接收命令的 guest，模式等设置会在注入就绪后同步。
+      if (e && e.message === 'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.') return false;
+      throw e;
+    }
   }
   var contextMenu = window.PEContextMenu ? window.PEContextMenu.create({ document: document, onAction: performContextAction }) : null;
   async function performContextAction(action) {
@@ -664,6 +673,7 @@
           : '菜单「设置 → 快捷键设置…」可自定义');
       tip.title = tip.textContent;
     }
+    setShortcutTitle('btn-new', '新建原型', 'new');
     setShortcutTitle('btn-open', '打开原型', 'open');
     setShortcutTitle('btn-save', '保存并覆盖', 'save');
     setShortcutTitle('btn-preview', '用浏览器打开原型，测试真实页面交互', 'preview');
@@ -750,8 +760,13 @@
     showSelection(null);
     setStatus('正在查看跳转页面，可点击“返回原预览”继续编辑');
   }
-  function loadPreview(restore) {
+  var createdPreviewPath = '';
+  function newOpenFailure(path, reason) {
+    return '新建原型已保存到：' + path + '。打开失败：' + reason;
+  }
+  function loadPreview(restore, createdPath) {
     if (aiPanel) aiPanel.resetPreview(); // 重载会清掉画布上尚未应用的 AI 预览，面板的待确认状态同步失效
+    createdPreviewPath = createdPath || '';
     prototypeThemeColor = null;
     if (contextMenu) contextMenu.hide();
     pendingHistoryRestore = restore || null;
@@ -786,7 +801,13 @@
       }
       // 追加序号绕过缓存：撤销/重做时 URL 相同，必须强制 webview 重新加载并重放补丁。
       wv.src = nextUrl;
-    }).catch(function (e) { pendingPreviewNavigation = false; setStatus('预览启动失败：' + ((e && e.message) || e)); });
+    }).catch(function (e) {
+      if (sequence !== previewSeq) return;
+      pendingPreviewNavigation = false;
+      var reason = '预览启动失败：' + ((e && e.message) || e);
+      if (createdPath) setResult(newOpenFailure(createdPath, reason), true);
+      else setStatus(reason);
+    });
   }
   function injectRuntime() {
     var json = JSON.stringify(state.patches).replace(/</g, '\\u003c');
@@ -822,7 +843,10 @@
         clearTimeout(timer); delete historyRequests[request]; resolve(data);
       } };
       command.request = request;
-      try { send(command); } catch (e) { clearTimeout(timer); delete historyRequests[request]; resolve(null); }
+      try { if (send(command)) return; } catch (e) { /* 发送失败时立即结束请求。 */ }
+      clearTimeout(timer);
+      delete historyRequests[request];
+      resolve(null);
     });
   }
   var patchSyncTimer = null;
@@ -843,11 +867,18 @@
     if (e.isMainFrame === false || e.isInPlace) return;
     if (e.url && !isCurrentPreviewUrl(e.url)) { pendingPreviewNavigation = false; markNavigationAway(); }
   });
+  wv.addEventListener('did-fail-load', function (e) {
+    if (!createdPreviewPath || !e.isMainFrame || e.errorCode === -3 || !isCurrentPreviewUrl(e.validatedURL)) return;
+    pendingPreviewNavigation = false;
+    setResult(newOpenFailure(createdPreviewPath, '预览加载失败：' + e.errorDescription), true);
+    createdPreviewPath = '';
+  });
   wv.addEventListener('did-finish-load', function () {
     if (!state.path || !expectedPreviewUrl) return;
     var url = '';
     try { url = typeof wv.getURL === 'function' ? wv.getURL() : wv.src; } catch (e) { url = ''; }
     if (!isCurrentPreviewUrl(url)) { if (!pendingPreviewNavigation) markNavigationAway(); return; }
+    createdPreviewPath = '';
     pendingPreviewNavigation = false;
     navigationAway = false;
     previewLoaded = true;
@@ -861,18 +892,19 @@
   });
 
   var documentOperation = 0;
-  async function doOpen(recentPath, sibling) {
-    if (!(await aiGuard('打开原型'))) return;
-    var operation = ++documentOperation, discardedCurrent = false;
+  async function doOpen(recentPath, sibling, createNew) {
+    if (!(await aiGuard(createNew ? '新建原型' : '打开原型'))) return;
+    var operation = ++documentOperation, discardedCurrent = false, createdPath = '';
+    var cancelMessage = createNew ? '已取消新建原型' : '已取消打开';
     // 任何一步失败都要在状态栏可见，避免再次出现“点了没反应”的观感。
-    setStatus('正在打开原型…');
+    setStatus(createNew ? '正在新建原型…' : '正在打开原型…');
     try {
       if (typeof flushPendingProperties === 'function') await flushPendingProperties();
       if (operation !== documentOperation) return false;
       if (state.path && isDirty()) {
         var choice = await api.confirmRefresh('open');
         if (operation !== documentOperation) return false;
-        if (choice === 'cancel' || !choice) { setStatus('已取消打开'); return false; }
+        if (choice === 'cancel' || !choice) { setStatus(cancelMessage); return false; }
         if (choice === 'save' && !await doSave()) return false;
         if (choice !== 'save' && choice !== 'discard') return false;
         discardedCurrent = choice === 'discard';
@@ -881,17 +913,27 @@
         if (choice === 'save' && isDirty()) { setStatus('保存期间产生了新的修改，请重试打开'); return false; }
       }
       var agreedPath = state.path, agreedRevision = state.revision, agreedPatches = JSON.stringify(state.patches);
-      var r = typeof recentPath === 'string' && recentPath
-        ? (sibling ? await api.openSiblingPage(agreedPath, recentPath) : await api.openRecentFile(recentPath))
-        : await api.openFile();
-      if (operation !== documentOperation) return;
-      if (!r) { setStatus('已取消打开'); return; }
-      // 主进程读文件失败时返回 { ok:false, error }，直接显示原因，别当成“打开了空文件”。
-      if (r.ok === false) throw new Error(r.error || '读取文件失败');
+      function unchanged() {
+        if (operation === documentOperation && state.path === agreedPath && state.revision === agreedRevision &&
+            JSON.stringify(state.patches) === agreedPatches && !(createNew && aiPanel && aiPanel.hasPending())) return true;
+        if (createdPath) throw new Error('操作期间文档或修改已变化，已保留当前内容');
+        return false;
+      }
+      var r;
+      if (createNew) {
+        r = await api.createPrototype();
+        if (r && r.ok) createdPath = r.path;
+      } else if (typeof recentPath === 'string' && recentPath) {
+        r = sibling ? await api.openSiblingPage(agreedPath, recentPath) : await api.openRecentFile(recentPath);
+      } else r = await api.openFile();
+      if (operation !== documentOperation && !createdPath) return;
+      if (!r || (createNew && r.code === 'cancelled')) { setStatus(cancelMessage); return; }
+      // 主进程读取或创建失败时，直接显示原因并保留当前文档。
+      if (r.ok === false) throw new Error(r.error || (createNew ? '无法创建文件' : '读取文件失败'));
       if (typeof flushPendingProperties === 'function') await flushPendingProperties();
-      if (operation !== documentOperation) return;
-      if (state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) {
-        setStatus('打开期间产生了新的修改，已保留当前内容，请重试'); return false;
+      if (!unchanged()) {
+        if (operation === documentOperation) setStatus('打开期间产生了新的修改，已保留当前内容，请重试');
+        return false;
       }
       // 在提交切换之前检查恢复快照，取消或迟到的确认不会改变当前文档。
       var recovery = null, recoveryChoice = '', recoveryPath = r.path, discardedSamePath = false;
@@ -899,30 +941,31 @@
         // 与主进程使用相同的平台路径规则，避免 Windows 大小写差异重复提示。
         discardedSamePath = typeof api.sameRecoveryPath === 'function'
           ? await api.sameRecoveryPath(state.path, r.path) : state.path === r.path;
-        if (operation !== documentOperation || state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) return false;
+        if (!unchanged()) return false;
       }
-      if (!discardedSamePath && api.readRecovery && api.confirmRecovery) {
+      // 路径可能曾属于已删除的原型，首次打开空白文件时跳过这份旧快照。
+      if (!createNew && !discardedSamePath && api.readRecovery && api.confirmRecovery) {
         await recoveryQueue;
         recovery = await api.readRecovery(recoveryPath);
-        if (operation !== documentOperation || state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) return false;
+        if (!unchanged()) return false;
         if (recovery && Array.isArray(recovery.patches)) {
           recoveryChoice = await api.confirmRecovery({ count: recovery.patches.length, conflict: recovery.revision !== r.revision });
-          if (operation !== documentOperation || state.path !== agreedPath || state.revision !== agreedRevision || JSON.stringify(state.patches) !== agreedPatches) return false;
+          if (!unchanged()) return false;
           if (recoveryChoice !== 'restore' && recoveryChoice !== 'discard') { setStatus('已取消打开'); return false; }
         }
       }
       var base = r.path.split(/[\\/]/).pop();
-      var previousPath = state.path, previousRevision = state.revision, previousPatches = JSON.stringify(state.patches);
+      var previousPath = state.path;
       var wp = await api.writePreview({
         dir: previewDir(r.path), name: previewStageName(r.path), content: r.clean, source: r.path, staged: true
       });
       if (wp && wp.ok === false) throw new Error(wp.error || '预览文件写入失败');
       if (typeof flushPendingProperties === 'function') await flushPendingProperties();
-      if (operation !== documentOperation || state.path !== previousPath || state.revision !== previousRevision || JSON.stringify(state.patches) !== previousPatches) return;
-      if (state.path !== r.path) { state.clipboard = []; lastGuestView = null; }
-      var sameDocumentView = state.path === r.path ? await historyRequest({ cmd: 'history-capture' }, 'pe-history-state') : null;
-      if (operation !== documentOperation || state.path !== previousPath || state.revision !== previousRevision || JSON.stringify(state.patches) !== previousPatches) return;
-      if (discardedCurrent && previousPath) clearRecovery(previousPath);
+      if (!unchanged()) return;
+      if (createNew || state.path !== r.path) { state.clipboard = []; lastGuestView = null; }
+      var sameDocumentView = !createNew && state.path === r.path ? await historyRequest({ cmd: 'history-capture' }, 'pe-history-state') : null;
+      if (!unchanged()) return;
+      if (discardedCurrent && previousPath && !(createNew && discardedSamePath)) clearRecovery(previousPath);
       if (recoveryChoice === 'discard') clearRecovery(recoveryPath, recovery.savedAt);
       state.path = r.path;
       activeRecovery(state.path);
@@ -937,23 +980,33 @@
       if (recoveryChoice === 'restore') state.patches = recovery.patches;
       state.undo = []; state.redo = [];
       undoHistoryIds = []; redoHistoryIds = [];
-      showSelection(null);
-      // direct 表示预览文件写不进去（目录受保护/被安全软件拦截），改为直接显示原文件。
-      previewPath = (wp && wp.file) || (wp && wp.target) || r.path;
-      resetPan();   // 换原型时画布回到原位，避免沿用上一个文件的平移偏移
-      loadPreview(sameDocumentView ? { state: sameDocumentView.state } : (state.path === previousPath && lastGuestView ? { state: lastGuestView } : null));
-      refreshCounts();
+      // 即使重建当前路径，首次计数也不应清除该路径残留的快照。
+      if (createNew) recoveryObservedDirty = false;
+      try {
+        showSelection(null);
+        // direct 表示预览文件写不进去（目录受保护/被安全软件拦截），改为直接显示原文件。
+        previewPath = (wp && wp.file) || (wp && wp.target) || r.path;
+        resetPan();   // 换原型时画布回到原位，避免沿用上一个文件的平移偏移
+        loadPreview(sameDocumentView ? { state: sameDocumentView.state } : (state.path === previousPath && lastGuestView ? { state: lastGuestView } : null), createdPath);
+        if (createNew) setMode('edit');
+      } finally {
+        if (createNew) refreshCounts();
+      }
+      if (!createNew) refreshCounts();
       var note = '';
       if (wp && wp.direct) note = '（预览文件无法写入，已直接加载原文件）';
       else if (wp && wp.fallback) note = '（原目录不可写，预览改用临时文件，相对资源可能缺失）';
       if (guideStorageWarned) note += '（辅助线存储不可用，仅本次运行有效）';
-      setStatus((recoveryChoice === 'restore' ? '已恢复未保存的修改：' : '已打开：') + base + note);
+      if (createNew && r.warning) setResult(r.warning + note, false);
+      else setStatus((createNew ? '已新建：' : recoveryChoice === 'restore' ? '已恢复未保存的修改：' : '已打开：') + base + note);
       return true;
     } catch (e) {
-      setResult('打开失败：' + ((e && e.message) || e), true);
+      var reason = (e && e.message) || e;
+      setResult(createdPath ? newOpenFailure(createdPath, reason) : (createNew ? '新建失败：' : '打开失败：') + reason, true);
       return false;
     }
   }
+  function doNew() { return doOpen(null, false, true); }
   function doOpenRecent(filePath) { return doOpen(filePath); }
   $('btn-open').addEventListener('click', function () { doOpen(); });
   $('btn-open-canvas').addEventListener('click', function () { doOpen(); });
@@ -2180,6 +2233,7 @@
 
   // ---------- 菜单动作 / 快捷键统一分发 ----------
   var actions = {
+    new: doNew,
     open: doOpen,
     save: doSave,
     'save-as': doSaveAs,
@@ -2202,6 +2256,7 @@
     'default-browser': doUseDefaultBrowser,
     'shortcut-settings': function () { openShortcutSettings(); },
     'ai-quick': function () { if (aiPanel) aiPanel.openQuick(); else setStatus('AI 助手暂不可用'); },
+    'ai-create': function () { if (aiPanel) aiPanel.openCreate(); else setStatus('AI 助手暂不可用'); },
     'ai-settings': function () { openAiSettings(); },
     'cancel-place': function () { send({ cmd: 'escape' }); },
     'delete': function () { send({ cmd: 'delete' }); },
@@ -2247,6 +2302,7 @@
         },
         discard: discardAiPreview,
         commit: commitAiBatch,
+        openDocument: function (p) { return doOpen(p); },
         pendingChanged: function () { notifyDirty(isDirty()); },
         status: setStatus,
         showTab: function () { $('inspector-tab-ai').click(); },
@@ -2267,6 +2323,9 @@
     });
   }
 
+  $('btn-new').addEventListener('click', function () { runAction('new'); });
+  $('btn-new-canvas').addEventListener('click', function () { runAction('new'); });
+  $('btn-ai-create-canvas').addEventListener('click', function () { runAction('ai-create'); });
   // 主进程菜单点击后通过 IPC 转发动作名（菜单在 main.js 里是简体中文）。
   if (api.onMenuAction) api.onMenuAction(runAction);
 

@@ -12,12 +12,43 @@ const calls = { run: [], preview: [], discard: [], commit: [], status: [], cance
 let pendingChoice = 'cancel', runCount = 0, onDiscard = null;
 // 模拟主进程：同一时刻只允许一个请求，第二次 run 返回 busy；failRunOnce 让下一次 run 启动失败。
 let simulateMain = false, mainActive = false, failRunOnce = false, mainPanel = null;
+let documentKey = 'doc-1|guest-1', sessionCount = 0, loadLater = null, draft = null;
+const stored = new Map(), sessionCalls = { new: [], load: [], append: [], delete: [] };
+function newSession() {
+  return { id: 'session-' + (++sessionCount), title: '', agent: '', model: '', documentPath: '', createdAt: 1, updatedAt: 1, messages: [] };
+}
+const other = { ...newSession(), title: '其他原型', documentPath: 'doc-2', messages: [
+  { role: 'user', text: '另一页需求', at: 1 }, { role: 'assistant', text: '另一页结果', at: 1 }
+] };
+stored.set(other.id, other);
 const api = {
   detect: async () => ({ agents: [{ id: 'claude', label: 'Claude Code', available: true, version: '2.1.330' }, { id: 'codex', label: 'Codex', available: false, reason: '未安装' }] }),
   getSettings: async () => ({ version: 2, defaultTarget: { type: 'cli', id: 'codex' }, timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, keyStorage: 'encrypted', providers: [] }),
   saveSettings: async s => { calls.saved.push(s); return { ok: true, settings: s }; },
   confirmPrivacy: async () => true,
   confirmPending: async label => { calls.confirm.push(label); return pendingChoice; },
+  listSessions: async () => ({ ok: true, sessions: Array.from(stored.values(), ({ messages, ...summary }) => ({ ...summary, count: messages.length })) }),
+  newSession: async () => {
+    draft ||= newSession();
+    sessionCalls.new.push(draft.id);
+    return { ok: true, session: draft };
+  },
+  loadSession: async id => {
+    sessionCalls.load.push(id);
+    if (loadLater) await loadLater(id);
+    return stored.has(id) ? { ok: true, session: stored.get(id) } : { ok: false, code: 'missing', error: '会话不存在' };
+  },
+  appendSession: async payload => {
+    sessionCalls.append.push(payload);
+    const prior = stored.get(payload.sessionId) || (draft && draft.id === payload.sessionId ? draft : newSession());
+    const { agent, model, documentPath, messages } = payload;
+    const session = { ...prior, agent, model, documentPath, title: prior.title || messages[0].text.slice(0, 40),
+      messages: prior.messages.concat(messages.map(message => ({ ...message, at: 1 }))) };
+    stored.set(session.id, session);
+    if (prior === draft) draft = null;
+    return { ok: true, session };
+  },
+  deleteSession: async id => { sessionCalls.delete.push(id); return { ok: true, deleted: stored.delete(id) }; },
   run: async payload => {
     calls.run.push(payload);
     if (failRunOnce) { failRunOnce = false; return { ok: false, code: 'spawn', error: '无法启动 Claude Code' }; }
@@ -30,7 +61,7 @@ const api = {
   cancel: async id => { calls.cancel.push(id); return { ok: true }; }
 };
 const host = {
-  getDocumentKey: () => 'doc-1',
+  getDocumentKey: () => documentKey,
   requestContext: async () => ({ ok: true, refs: { r1: '#btn', r2: '#tip' }, context: { selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>' }] } }),
   preview: async (patches, id) => { calls.preview.push({ patches, id }); return { ok: true, undoable: true, results: patches.map((p, index) => ({ index, ok: true, reason: '' })) }; },
   discard: async id => { calls.discard.push(id); if (onDiscard) await onDiscard(); return true; },
@@ -48,6 +79,13 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   const agent = doc.getElementById('ai-agent');
   assert.strictEqual(agent.value, 'cli:claude', '默认 agent 不可用时选第一个可用的');
   assert.strictEqual(agent.querySelector('option[value="cli:codex"]').disabled, true);
+  const sessionList = doc.getElementById('ai-session-list');
+  // 合并后「新会话」只有页签头部的 #ai-new-session 一个入口，会话记录可用时它同时新建会话记录。
+  const sessionNew = doc.getElementById('ai-new-session');
+  const sessionDelete = doc.getElementById('ai-session-delete');
+  assert.ok(sessionList && sessionNew && sessionDelete, '会话入口已渲染');
+  assert.match(sessionList.querySelector('option[value=' + other.id + ']').textContent, /其他原型/);
+  const selectSession = id => { sessionList.value = id; sessionList.dispatchEvent(new dom.window.Event('change')); };
 
   assert.strictEqual(await panel.send('改成圆角'), false);
   assert.strictEqual(calls.status.at(-1), '请先在画布中选择元件');
@@ -63,10 +101,20 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   assert.strictEqual(doc.getElementById('ai-send').disabled, true);
   panel.handleEvent({ requestId: 'other', type: 'result', data: {} });
   assert.strictEqual(panel.phase(), 'running', '忽略其他请求的事件');
+  sessionNew.click(); selectSession(other.id);
+  assert.deepStrictEqual([sessionCalls.new.length, sessionCalls.load.length, sessionList.value], [0, 0, '']);
+  assert.strictEqual(calls.status.at(-1), 'AI 正在生成，请先取消或等待完成');
 
   panel.handleEvent({ requestId: 'req-1', type: 'result', data: { message: '已改为圆角', patches: [style('r1', '12px'), style('r9', '1px'), style('r2', '4px')] } });
   await tick(); await tick();
   assert.strictEqual(panel.phase(), 'pending');
+  const firstSessionId = sessionList.value;
+  assert.ok(firstSessionId, '首轮自动创建会话');
+  assert.deepStrictEqual(sessionCalls.append[0].messages, [{ role: 'user', text: '改成圆角' }, { role: 'assistant', text: '已改为圆角' }]);
+  assert.strictEqual(sessionCalls.append[0].documentPath, 'doc-1');
+  sessionNew.click(); selectSession(other.id); sessionDelete.click();
+  assert.deepStrictEqual([sessionCalls.new.length, sessionCalls.load.length, sessionCalls.delete.length, sessionList.value], [0, 0, 0, firstSessionId]);
+  assert.strictEqual(calls.status.at(-1), '请先应用或放弃当前 AI 修改');
   assert.deepStrictEqual(calls.pendingChanged, [true], '进入待确认时通知宿主（running 与 idle 之间的切换不通知）');
   assert.strictEqual(calls.preview.length, 1);
   assert.deepStrictEqual(calls.preview[0].patches.map(p => p.selector), ['#btn', '#tip'], 'ref 无效的补丁不预览');
@@ -311,6 +359,100 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   beforeReply = null;
   dom3.window.close();
 
+  // 新建会话保留当前选择，格式重试完成后只追加一次。
+  const historyIds = ['', ...stored.keys()];
+  sessionNew.click(); await tick();
+  sessionNew.click(); await tick();
+  const newId = sessionCalls.new[0];
+  assert.notStrictEqual(newId, firstSessionId);
+  assert.deepStrictEqual(sessionCalls.new, [newId, newId]);
+  assert.strictEqual(sessionList.value, '');
+  assert.strictEqual(sessionList.selectedOptions[0]?.textContent, '历史会话');
+  assert.deepStrictEqual(Array.from(sessionList.options, option => option.value), historyIds);
+  assert.strictEqual(doc.getElementById('ai-log').textContent, '');
+  assert.strictEqual(agent.value, 'cli:claude');
+  assert.strictEqual(await panel.send('新会话重试'), true);
+  assert.doesNotMatch(calls.run.at(-1).prompt, /之前的对话/);
+  assert.ok(sessionCalls.append[0].turnId);
+  const appendCount = sessionCalls.append.length;
+  sessionDelete.click();
+  assert.strictEqual(sessionCalls.delete.length, 0);
+  assert.strictEqual(calls.status.at(-1), 'AI 正在生成，请先取消或等待完成');
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: 'invalid' }); await tick();
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '重试成功', patches: [] } }); await tick();
+  assert.strictEqual(sessionCalls.append.length, appendCount + 1);
+  assert.strictEqual(sessionCalls.append.at(-1).sessionId, newId);
+  assert.notStrictEqual(sessionCalls.append.at(-1).turnId, sessionCalls.append[0].turnId);
+  assert.strictEqual(sessionList.value, newId);
+
+  // 较慢的旧请求不能覆盖最新选择。同一原型更换预览会话后仍能继续发送。
+  documentKey = 'doc-1|guest-2';
+  let resolveOld;
+  loadLater = id => id === other.id ? new Promise(resolve => { resolveOld = resolve; }) : undefined;
+  selectSession(other.id); selectSession(firstSessionId); await tick();
+  resolveOld(); await tick();
+  loadLater = null;
+  assert.strictEqual(sessionList.value, firstSessionId);
+  assert.match(doc.getElementById('ai-log').textContent, /用户：改成圆角[\s\S]*已改为圆角/);
+  assert.strictEqual(await panel.send('接着改'), true);
+  assert.match(calls.run.at(-1).prompt, /用户：改成圆角/);
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'error', code: 'cancelled', message: '已取消' });
+
+  selectSession(other.id); await tick();
+  assert.match(doc.getElementById('ai-log').textContent, /用户：另一页需求[\s\S]*另一页结果/);
+  assert.strictEqual(calls.status.at(-1), '已切换到其它原型的会话，请重新在画布中选择元件');
+  assert.strictEqual(await panel.send('旧选择不得复用'), false);
+  sessionDelete.click(); await tick();
+  assert.deepStrictEqual(sessionCalls.delete, [other.id]);
+  assert.strictEqual(sessionList.value, '');
+  assert.ok(!sessionList.querySelector('option[value=' + other.id + ']'));
+  assert.strictEqual(doc.getElementById('ai-log').textContent, '');
+
+  // 切换原型后延迟保存，首次点「再次保存」须先提示，取消后重试同一份内容不再提示。
+  const inlineWarning = 'AI 生成的原型含内联脚本，请确认后保存';
+  const html = '<!DOCTYPE html><html><body><script>document.title = "原型";</script></body></html>';
+  const createdSaves = [];
+  api.saveCreatedPrototype = async value => {
+    createdSaves.push({ html: value, status: calls.status.at(-1) });
+    return { ok: false, code: 'cancelled' };
+  };
+  const generateAfterSwitch = async value => {
+    panel.openCreate();
+    quick.value = '创建原型';
+    quick.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter' }));
+    await tick();
+    assert.strictEqual(panel.phase(), 'running');
+    assert.strictEqual(calls.run.at(-1).mode, 'create');
+    documentKey = documentKey === 'doc-1|guest-2' ? 'doc-2|guest-1' : 'doc-1|guest-2';
+    panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '已创建原型', html: value } });
+    await tick();
+    assert.strictEqual(calls.status.at(-1), '原型已切换，AI 生成结果待保存');
+  };
+  const statusBeforeCreate = calls.status.length;
+  await generateAfterSwitch(html);
+  assert.deepStrictEqual(createdSaves, []);
+  assert.ok(!calls.status.slice(statusBeforeCreate).includes(inlineWarning));
+  const saveCreated = doc.getElementById('ai-create-save');
+  assert.strictEqual(saveCreated.hidden, false);
+  saveCreated.click(); await tick();
+  assert.deepStrictEqual(createdSaves, [{ html, status: inlineWarning }]);
+  saveCreated.click(); await tick();
+  assert.deepStrictEqual(createdSaves[1], { html, status: '已取消保存，AI 生成的原型尚未保存' });
+  assert.strictEqual(calls.status.slice(statusBeforeCreate).filter(status => status === inlineWarning).length, 1);
+
+  const nextHtml = html.replace('原型', '新原型');
+  await generateAfterSwitch(nextHtml);
+  assert.strictEqual(createdSaves.length, 2);
+  saveCreated.click(); await tick();
+  assert.deepStrictEqual(createdSaves[2], { html: nextHtml, status: inlineWarning });
+
+  const legacy = new JSDOM('<div id="ai"></div>');
+  const legacyDoc = legacy.window.document;
+  const legacyPanel = AiPanel.create({ document: legacyDoc, mount: legacyDoc.getElementById('ai'), protocol, targets,
+    api: { ...api, listSessions: undefined }, host });
+  await legacyPanel.ready;
+  assert.strictEqual(legacyDoc.getElementById('ai-session-list'), null);
+  legacy.window.close();
   // 关闭 jsdom 窗口以清除请求计时器，避免测试进程无法退出
   dom.window.close();
   console.log('AI 页签状态机检查通过');

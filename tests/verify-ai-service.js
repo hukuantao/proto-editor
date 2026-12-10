@@ -79,8 +79,9 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
 
   // 设置持久化与默认值。
   const settings = await s.handlers['ai-get-settings']('trusted');
+  // models：本机 CLI agent 的模型偏好（新建原型分支引入），默认为空对象，表示都用 CLI 默认模型。
   assert.deepStrictEqual(settings, { version: 2, defaultTarget: { type: 'cli', id: 'claude' }, timeoutMs: 240000, wholePageTimeoutMs: 600000,
-    privacyAcknowledged: false, keyStorage: 'session', providers: [] });
+    privacyAcknowledged: false, models: {}, keyStorage: 'session', providers: [] });
   assert.deepStrictEqual((await s.handlers['ai-save-settings']('trusted', { defaultTarget: { type: 'cli', id: 'codex' } })).settings.defaultTarget, { type: 'cli', id: 'codex' });
   assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { defaultTarget: { type: 'cli', id: 'evil' } })).ok, false);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'ai-settings.json'), 'utf8')).defaultTarget, { type: 'cli', id: 'codex' });

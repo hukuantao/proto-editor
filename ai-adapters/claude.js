@@ -7,11 +7,14 @@ exports.id = 'claude';
 exports.label = 'Claude Code';
 exports.command = 'claude';
 exports.needsSchemaFile = false;
+exports.models = [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku' }];
 exports.buildArgs = function (options) {
-  return ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '',
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '',
     '--strict-mcp-config', '--setting-sources', 'user,project', '--settings', '{"disableAllHooks":true}',
     '--disable-slash-commands', '--no-session-persistence',
     '--json-schema', JSON.stringify(options.schema)];
+  if (typeof options.model === 'string' && options.model) args.push('--model', options.model);
+  return args;
 };
 function authLike(text) { return /not logged in|\/login|authentication[ _](failed|required|error)|unauthori[sz]ed|invalid api key/i.test(String(text || '')); }
 exports.createParser = function () {

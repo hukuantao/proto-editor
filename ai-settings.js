@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { isValidModel } = require('./src/ai-protocol');
 
 const STRUCTURED = ['auto', 'json_schema', 'json_object', 'off'];
 const FORBIDDEN_HEADERS = ['host', 'content-length', 'content-type', 'connection', 'transfer-encoding', 'cookie', 'authorization', 'x-api-key', 'api-key'];
@@ -82,7 +83,8 @@ module.exports = function createSettingsStore(options) {
   const log = options.log || function () {};
   const safe = options.safeStorage || null;
   const sessionKeys = new Map();
-  const DEFAULTS = { version: 2, defaultTarget: { type: 'cli', id: cliIds[0] }, timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, providers: [] };
+  // models：本机 CLI agent 的模型偏好 { agentId: 模型名 }，空串或缺省表示 CLI 默认模型；与服务商的模型列表无关。
+  const DEFAULTS = { version: 2, defaultTarget: { type: 'cli', id: cliIds[0] }, timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, models: {}, providers: [] };
   let memory = null;
 
   function encryption() { try { return !!(safe && safe.isEncryptionAvailable()); } catch (e) { return false; } }
@@ -116,16 +118,24 @@ module.exports = function createSettingsStore(options) {
     const provider = providers.filter(function (p) { return p.id === target.providerId; })[0];
     return !!provider && provider.models.some(function (m) { return m.id === target.model; });
   }
+  // 只接受普通对象，键为已知 agent，值为合法模型名。
+  function validModels(value) {
+    const proto = value && typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
+    return (proto === Object.prototype || proto === null) && Object.keys(value).every(function (id) {
+      return cliIds.indexOf(id) >= 0 && isValidModel(value[id]);
+    });
+  }
   function validGeneral(value) {
     return validTimeout(value.timeoutMs) && validTimeout(value.wholePageTimeoutMs) && typeof value.privacyAcknowledged === 'boolean';
   }
-  // v1 只有 defaultAgent；其余字段沿用。
+  // v1 只有 defaultAgent；其余字段沿用（包括新建原型分支在 v1 文件里写入的 models）。
   function migrate(raw) {
     if (raw.version === 2) return raw;
     return { version: 2, defaultTarget: cliIds.indexOf(raw.defaultAgent) >= 0 ? { type: 'cli', id: raw.defaultAgent } : clone(DEFAULTS.defaultTarget),
       timeoutMs: has(raw, 'timeoutMs') ? raw.timeoutMs : DEFAULTS.timeoutMs,
       wholePageTimeoutMs: has(raw, 'wholePageTimeoutMs') ? raw.wholePageTimeoutMs : DEFAULTS.wholePageTimeoutMs,
-      privacyAcknowledged: has(raw, 'privacyAcknowledged') ? raw.privacyAcknowledged : false, providers: [] };
+      privacyAcknowledged: has(raw, 'privacyAcknowledged') ? raw.privacyAcknowledged : false,
+      models: has(raw, 'models') ? raw.models : {}, providers: [] };
   }
   function sanitize(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -139,6 +149,8 @@ module.exports = function createSettingsStore(options) {
     const timeoutMs = general('timeoutMs', validTimeout);
     const wholePageTimeoutMs = general('wholePageTimeoutMs', validTimeout);
     const privacyAcknowledged = general('privacyAcknowledged', function (v) { return typeof v === 'boolean'; });
+    // 合并前写出的 v2 文件没有 models，静默取默认值；有但无效时同样回退并写日志。
+    const models = has(value, 'models') ? clone(general('models', validModels)) : {};
     const providers = [];
     (Array.isArray(value.providers) ? value.providers : []).slice(0, MAX_PROVIDERS).forEach(function (p) {
       const result = normalizeProvider(p);
@@ -152,7 +164,7 @@ module.exports = function createSettingsStore(options) {
     const targetOk = target !== undefined && validTarget(target, providers);
     if (!targetOk && value.defaultTarget != null) log('AI 设置项 defaultTarget 无效或指向已不存在的模型，已重置为未设置');
     return { version: 2, defaultTarget: targetOk ? target : null,
-      timeoutMs: timeoutMs, wholePageTimeoutMs: wholePageTimeoutMs, privacyAcknowledged: privacyAcknowledged, providers: providers };
+      timeoutMs: timeoutMs, wholePageTimeoutMs: wholePageTimeoutMs, privacyAcknowledged: privacyAcknowledged, models: models, providers: providers };
   }
   function load() {
     if (memory) return clone(memory);
@@ -202,7 +214,7 @@ module.exports = function createSettingsStore(options) {
   function view() {
     const value = load();
     return { version: 2, defaultTarget: value.defaultTarget, timeoutMs: value.timeoutMs, wholePageTimeoutMs: value.wholePageTimeoutMs,
-      privacyAcknowledged: value.privacyAcknowledged, keyStorage: encryption() ? 'encrypted' : 'session', providers: value.providers.map(viewProvider) };
+      privacyAcknowledged: value.privacyAcknowledged, models: clone(value.models), keyStorage: encryption() ? 'encrypted' : 'session', providers: value.providers.map(viewProvider) };
   }
   function done(extra, warnings) {
     const out = Object.assign({ ok: true }, extra);
@@ -214,6 +226,10 @@ module.exports = function createSettingsStore(options) {
     const next = load();
     ['timeoutMs', 'wholePageTimeoutMs', 'privacyAcknowledged'].forEach(function (key) { if (has(partial, key)) next[key] = partial[key]; });
     if (!validGeneral(next)) return { ok: false, error: 'AI 设置无效：超时需在 1–3600 秒之间' };
+    if (has(partial, 'models')) {
+      if (!validModels(partial.models)) return { ok: false, error: 'AI 设置无效：本机 agent 的模型名称无效' };
+      next.models = clone(partial.models);
+    }
     if (has(partial, 'defaultTarget')) {
       const target = normalizeTarget(partial.defaultTarget);
       if (target === undefined || !validTarget(target, next.providers)) return { ok: false, error: '默认模型无效，请重新选择' };

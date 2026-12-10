@@ -15,7 +15,7 @@ const provider = { name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.d
 // 1. 无文件时的默认值。
 let dir = tempDir(), store = make(dir, fakeSafe(true));
 assert.deepStrictEqual(store.view(), { version: 2, defaultTarget: { type: 'cli', id: 'claude' }, timeoutMs: 240000, wholePageTimeoutMs: 600000,
-  privacyAcknowledged: false, keyStorage: 'encrypted', providers: [] });
+  privacyAcknowledged: false, models: {}, keyStorage: 'encrypted', providers: [] });
 
 // 2. v1 迁移。
 dir = tempDir();
@@ -191,5 +191,32 @@ assert.strictEqual(store.getKey(saved.provider.id), 'sk-session-origin-0008');
 assert.strictEqual(createStore.sameOrigin('https://a.com/v1', 'https://a.com:443/x'), true);
 assert.strictEqual(createStore.sameOrigin('https://a.com', 'http://a.com'), false);
 assert.strictEqual(createStore.sameOrigin('https://a.com', 'not a url'), false);
+
+// 15. 本机 CLI agent 的模型偏好（合并新建原型分支）：v1 文件里的 models 随迁移保留；无效时回退为空对象并写日志；
+//     合并前写出的 v2 文件没有 models 时取空对象且不写日志；保存时校验 agent 与模型名，服务商不受影响。
+dir = tempDir();
+fs.writeFileSync(path.join(dir, 'ai-settings.json'), JSON.stringify({ defaultAgent: 'codex', models: { claude: 'opus', codex: '' } }));
+store = make(dir, fakeSafe(true));
+assert.deepStrictEqual(store.view().models, { claude: 'opus', codex: '' }, 'v1 的模型偏好随迁移保留');
+const modelLogs = [];
+dir = tempDir();
+fs.writeFileSync(path.join(dir, 'ai-settings.json'), JSON.stringify({ version: 2, defaultTarget: null, timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, providers: [] }));
+store = createStore({ app: { getPath: () => dir }, dir: dir, cliIds: ['claude', 'codex'], safeStorage: fakeSafe(true), log: m => modelLogs.push(m) });
+assert.deepStrictEqual(store.view().models, {}, '旧 v2 文件没有 models 时取空对象');
+assert.deepStrictEqual(modelLogs, [], '缺少 models 不算无效，不写日志');
+dir = tempDir();
+fs.writeFileSync(path.join(dir, 'ai-settings.json'), JSON.stringify({ version: 2, defaultTarget: null, timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, models: { claude: 'bad model!' }, providers: [] }));
+store = createStore({ app: { getPath: () => dir }, dir: dir, cliIds: ['claude', 'codex'], safeStorage: fakeSafe(true), log: m => modelLogs.push(m) });
+assert.deepStrictEqual(store.view().models, {});
+assert.ok(modelLogs.some(m => /models/.test(m)), '无效的 models 写日志');
+saved = store.saveProvider(provider, 'sk-models-keep-0015');
+assert.strictEqual(store.saveGeneral({ models: { claude: 'sonnet' } }).ok, true);
+assert.strictEqual(store.saveGeneral({ models: { evil: 'x' } }).ok, false, '未知 agent 被拒绝');
+assert.strictEqual(store.saveGeneral({ models: { codex: 'bad model!' } }).ok, false, '非法模型名被拒绝');
+const fileModels = JSON.parse(fs.readFileSync(path.join(dir, 'ai-settings.json'), 'utf8'));
+assert.deepStrictEqual(fileModels.models, { claude: 'sonnet' });
+assert.strictEqual(fileModels.providers.length, 1, '保存模型偏好不影响服务商');
+assert.ok(!JSON.stringify(fileModels).includes('sk-models-keep-0015'), '设置文件不含 Key 明文');
+assert.strictEqual(store.getKey(saved.provider.id), 'sk-models-keep-0015');
 
 console.log('AI 设置存储检查通过');

@@ -43,6 +43,9 @@ eq(S.findConflicts({ a: 'CmdOrCtrl+S', b: 'Ctrl+s' }).length, 1, '别名冲突�
 const verifyHome = path.join(__dirname, '..', '.verify', 'shortcuts-home');
 fs.rmSync(verifyHome, { recursive: true, force: true });
 fs.mkdirSync(verifyHome, { recursive: true });
+const oldConfig = path.join(verifyHome, 'userData', 'shortcuts.json');
+fs.mkdirSync(path.dirname(oldConfig), { recursive: true });
+fs.writeFileSync(oldConfig, JSON.stringify({ shortcuts: { open: 'Ctrl+N' } }));
 
 const handlers = {};
 let lastTemplate = null;
@@ -101,16 +104,30 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 (async function runMainTests() {
   await tick(); // 等 app.whenReady().then(createWindow) 建好初始菜单
 
-  eq(main.SHORTCUT_ACTIONS.length, 22, '共 22 个可配置项');
+  const migrated = await handlers['get-shortcuts']();
+  eq(S.normalize(migrated.shortcuts.open), 'CmdOrCtrl+N', '保留旧配置中的 Ctrl+N');
+  eq(migrated.shortcuts.new, '', '旧配置有冲突时禁用新建默认键');
+  eq(findItem(lastTemplate, '新建原型…').accelerator, undefined, '冲突时新建菜单无 accelerator');
+  const migratedSaved = await handlers['save-shortcuts']({}, { shortcuts: { help: 'F2' } });
+  eq(migratedSaved.shortcuts.open, 'Ctrl+N', '保存其他快捷键时保留旧绑定');
+  eq(migratedSaved.shortcuts.new, '', '保存其他快捷键时新建仍保持禁用');
+  await handlers['reset-shortcuts']();
+
+  eq(main.SHORTCUT_ACTIONS.length, 23, '共 23 个可配置项');
+  eq(main.ACTION_LABELS.new, '新建原型', '新建动作名称');
   ok(main.SHORTCUT_ACTIONS.some(a => a.action === 'ai-quick' && a.default === 'CmdOrCtrl+K'), 'AI 快捷输入默认 Ctrl+K');
   ok(main.SHORTCUT_ACTIONS.some(a => a.action === 'ai-settings' && a.default === ''), 'AI 设置无默认快捷键');
   const defaults = main.defaultShortcuts();
   eq(defaults.open, 'CmdOrCtrl+O', '打开默认值');
+  eq(defaults.new, 'CmdOrCtrl+N', '新建默认值');
   eq(defaults.help, 'F1', '帮助默认值');
   eq(defaults['mode-interact'], 'CmdOrCtrl+I', '交互模式默认值');
 
   const meta = await handlers['get-shortcuts']();
-  ok(meta.ok && meta.actions.length === 22, 'get-shortcuts 返回完整动作表');
+  ok(meta.ok && meta.actions.length === 23, 'get-shortcuts 返回完整动作表');
+  const fileMenu = findMenu(lastTemplate, '文件');
+  eq(fileMenu[0].label, '新建原型…', '新建位于文件菜单首项');
+  eq(fileMenu[0].accelerator, 'CmdOrCtrl+N', '新建菜单使用 Ctrl+N');
   const settingsMenu = findMenu(lastTemplate, '设置');
   ok(!!settingsMenu, '菜单中出现顶层设置菜单');
   ok(!!findItem(settingsMenu, '快捷键设置…'), '快捷键设置项在设置菜单中');
@@ -217,7 +234,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   menuHandler('shortcut-settings');
   await tick();
   eq(mask.hidden, false, '菜单动作打开设置窗口');
-  eq(list.children.length, 22, '设置窗口列出 22 行');
+  eq(list.children.length, 23, '设置窗口列出 23 行');
   ok(list.textContent.includes('切换到交互模式'), '列表含交互模式说明');
 
   const firstRecord = list.querySelector('button.shortcut-record[data-action="open"]');
@@ -225,7 +242,8 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   eq(captured[captured.length - 1], true, '录制开始抑制原生菜单');
   // 录制键避开已被 AI 快捷输入占用的 Ctrl+K
   press('j', { ctrlKey: true });
-  eq(list.querySelector('.shortcut-key').textContent, 'Ctrl+J', '录制结果写入草稿并展示');
+  const openRow = list.querySelector('button.shortcut-record[data-action="open"]').closest('.shortcut-row');
+  eq(openRow.querySelector('.shortcut-key').textContent, 'Ctrl+J', '录制结果写入草稿并展示');
   ok(doc.getElementById('shortcut-msg').textContent.includes('已录制'), '录制成功有中文反馈');
   eq(captured[captured.length - 1], false, '录制结束恢复原生菜单');
 

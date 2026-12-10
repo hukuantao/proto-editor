@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { pathToFileURL, fileURLToPath } = require('url');
 const childProcess = require('child_process');
+const aiProtocol = require('./src/ai-protocol');
 // 快捷键规则的唯一实现：菜单、设置窗口、校验共用，避免两边判断不一致。
 const PE_SHORTCUTS = require('./src/shortcuts.js');
 
@@ -12,6 +13,7 @@ const START = '<!-- PROTO_EDITOR_PATCH_START -->';
 const END = '<!-- PROTO_EDITOR_PATCH_END -->';
 const BS = String.fromCharCode(92);   // 反斜杠，避免源码转义歧义
 const NL = String.fromCharCode(10);   // 换行
+const BLANK_PROTOTYPE = '<!DOCTYPE html>\n<html><head><meta charset="UTF-8"></head><body></body></html>\n';
 
 let mainWindow;
 // 仅允许本窗口登记已打开的原型或由主进程写出的预览路径。
@@ -43,6 +45,16 @@ const aiService = require('./ai-service')(ipcMain, {
   safeStorage: safeStorage,
   // 测试覆盖 PE_AI_AGENT_OVERRIDE 只在未打包的开发环境生效。
   allowAgentOverride: !app.isPackaged
+});
+require('./ai-sessions')(ipcMain, {
+  app: app, log: logLine, isTrustedSender: isEditorMainFrame, isPrivacyAcknowledged: aiService.isPrivacyAcknowledged,
+  confirmDelete: async function () {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question', message: '删除当前 AI 会话？',
+      buttons: ['删除', '取消'], defaultId: 1, cancelId: 1, noLink: true
+    });
+    return result.response === 0;
+  }
 });
 if (app.on) app.on('will-quit', function () { aiService.cancelAll(); });
 // 退出提醒：渲染层每次补丁/保存后同步脏状态；主进程关闭窗口时据此询问。
@@ -154,6 +166,7 @@ function createWindow() {
 // 顺序即菜单/设置窗口的展示顺序，也是磁盘配置出现冲突时的优先级（靠前者优先）。
 // default 必须与改造前的原生菜单 accelerator 完全一致，保证老用户升级后手感不变。
 const SHORTCUT_ACTIONS = [
+  { action: 'new', label: '新建原型', default: 'CmdOrCtrl+N', description: '创建并编辑空白 HTML 原型' },
   { action: 'open', label: '打开原型…', default: 'CmdOrCtrl+O', description: '选择要编辑的 HTML 原型文件' },
   { action: 'save', label: '保存并覆盖', default: 'CmdOrCtrl+S', description: '写回原文件，写入前生成 .bak 备份' },
   { action: 'save-as', label: '另存为…', default: 'CmdOrCtrl+Shift+S', description: '把当前改动另存为新文件' },
@@ -191,6 +204,9 @@ function normalizeShortcutMap(map) {
   var result = defaultShortcuts();
   var used = {};
   if (!map || typeof map !== 'object') return result;
+  // 旧配置先分配已有绑定，再尝试启用新建默认键。
+  var newDefault = Object.prototype.hasOwnProperty.call(map, 'new') ? '' : result.new;
+  if (newDefault) result.new = '';
   SHORTCUT_ACTIONS.forEach(function (d) {
     var n = PE_SHORTCUTS.normalize(result[d.action]);
     if (n && !used[n]) used[n] = d.action;
@@ -213,6 +229,7 @@ function normalizeShortcutMap(map) {
     result[d.action] = value;
     if (n && !used[n]) used[n] = d.action;
   });
+  if (newDefault && !used[PE_SHORTCUTS.normalize(newDefault)]) result.new = newDefault;
   return result;
 }
 
@@ -348,6 +365,8 @@ function menuTemplate(map, suppress) {
     {
       label: '文件',
       submenu: [
+        item('新建原型…', 'new', 'CmdOrCtrl+N'),
+        item('用 AI 创建原型…', 'ai-create'),
         item('打开原型…', 'open', 'CmdOrCtrl+O'),
         { label: '最近打开', submenu: recentMenuItems() },
         item('保存并覆盖', 'save', 'CmdOrCtrl+S'),
@@ -674,6 +693,74 @@ function writeExported(fileName, content, writeFlag) {
   return { ok: false, target: null, failures: failures.join('; ') };
 }
 
+function writeNewPrototype(target, content = BLANK_PROTOTYPE) {
+  try {
+    fs.writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' });
+    return { path: target };
+  } catch (error) {
+    // 只在目标路径不可写时启用备用目录，同名冲突交给用户重选。
+    if (!['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EROFS'].includes(error.code)) throw error;
+    const fileName = path.basename(target);
+    for (const dir of exportDirs()) {
+      const backupTarget = path.join(dir, fileName);
+      if (previewPathKey(backupTarget) === previewPathKey(target)) continue;
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(backupTarget, content, { encoding: 'utf8', flag: 'wx' });
+        return { path: backupTarget, warning: '选择的位置无法写入，已新建到：' + backupTarget };
+      } catch (fallbackError) {
+        logLine('create-prototype 备用位置不可用: ' + backupTarget + ' ' + fallbackError.message);
+      }
+    }
+    throw error;
+  }
+}
+
+ipcMain.handle('create-prototype', async event => {
+  if (!isEditorMainFrame(event)) return { ok: false, error: '拒绝访问' };
+  try {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '新建原型', defaultPath: '未命名原型.html',
+      filters: [{ name: 'HTML 文件', extensions: ['html'] }]
+    });
+    if (result.canceled || !result.filePath) return { ok: false, code: 'cancelled' };
+    const created = writeNewPrototype(path.resolve(result.filePath));
+    openedPreviewSources.add(previewPathKey(created.path));
+    pushRecentFile(created.path);
+    buildAppMenu(currentShortcuts);
+    return {
+      ok: true, ...created, content: BLANK_PROTOTYPE, clean: BLANK_PROTOTYPE,
+      patches: [], revision: documentRevision(BLANK_PROTOTYPE)
+    };
+  } catch (error) {
+    if (error.code === 'EEXIST') return { ok: false, code: 'exists', error: '目标文件已存在，请换一个位置或文件名。' };
+    logLine('create-prototype 失败: ' + error.message);
+    return { ok: false, error: '新建原型失败：' + error.message };
+  }
+});
+
+ipcMain.handle('ai-save-created', async (event, payload) => {
+  if (!isEditorMainFrame(event)) return { ok: false, error: '拒绝访问' };
+  const html = payload && payload.html;
+  if (aiProtocol.createdHtmlError(html)) return { ok: false, code: 'invalid', error: '原型内容无效' };
+  try {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '保存 AI 生成的原型', defaultPath: 'AI生成原型.html',
+      filters: [{ name: 'HTML 文件', extensions: ['html'] }]
+    });
+    if (result.canceled || !result.filePath) return { ok: false, code: 'cancelled' };
+    const created = writeNewPrototype(path.resolve(result.filePath), html);
+    openedPreviewSources.add(previewPathKey(created.path));
+    pushRecentFile(created.path);
+    buildAppMenu(currentShortcuts);
+    return { ok: true, ...created };
+  } catch (error) {
+    if (error.code === 'EEXIST') return { ok: false, code: 'exists', error: '目标文件已存在，请换一个位置或文件名。' };
+    logLine('ai-save-created 失败: ' + error.message);
+    return { ok: false, error: '无法写入文件：' + error.message };
+  }
+});
+
 ipcMain.handle('save-file', async (event, payload) => {
   const { path: filePath, patches, clean: memClean, revision } = payload || {};
   if (!filePath) return { ok: false, error: '未指定文件路径' };
@@ -877,7 +964,7 @@ ipcMain.handle('save-file-as', async (event, payload) => {
       clean = typeof memClean === 'string' ? memClean : null;
     }
     if (typeof clean !== 'string') {
-      clean = '<!DOCTYPE html>' + NL + '<html><head><meta charset="UTF-8"></head><body></body></html>' + NL;
+      clean = BLANK_PROTOTYPE;
     }
     // 另存往往是在原目录整体不可写之后才发生的，用户可能选了同一个受保护目录；
     // 因此写入失败时同样退到编辑器自身的 exports 目录，保证改动有落点。
@@ -1215,7 +1302,7 @@ ipcMain.handle('save-shortcuts', async (event, payload) => {
       error: '组合键 ' + PE_SHORTCUTS.format(c.accel, process.platform) + ' 同时分配给：' + names + '，请改掉其中一个'
     };
   }
-  var r = saveShortcuts(incoming);
+  var r = saveShortcuts(candidate);
   currentShortcuts = loadShortcuts();
   buildAppMenu(currentShortcuts);
   return { ok: true, persisted: r.ok, target: r.target || '', shortcuts: currentShortcuts };

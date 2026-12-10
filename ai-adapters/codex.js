@@ -4,9 +4,12 @@ exports.id = 'codex';
 exports.label = 'Codex';
 exports.command = 'codex';
 exports.needsSchemaFile = true;
+exports.models = [{ id: 'gpt-5-codex', label: 'GPT-5 Codex' }, { id: 'gpt-5', label: 'GPT-5' }, { id: 'gpt-5-mini', label: 'GPT-5 Mini' }];
 exports.buildArgs = function (options) {
-  return ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
-    '--output-schema', options.schemaFile, '-C', options.workDir, '-'];
+  const args = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
+    '--output-schema', options.schemaFile, '-C', options.workDir];
+  if (typeof options.model === 'string' && options.model) args.push('-m', options.model);
+  return args.concat('-');
 };
 function authLike(text) { return /\b401\b|unauthori[sz]ed|not logged in|codex login|please (log ?in|run .*login)/i.test(String(text || '')); }
 exports.createParser = function () {

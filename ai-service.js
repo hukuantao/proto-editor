@@ -80,7 +80,8 @@ module.exports = function (ipcMain, options) {
     return entry;
   }
 
-  function startCli(id, agentId, schema, prompt) {
+  // model 为本机 agent 的模型名，缺省或空串表示使用 CLI 默认模型；timeoutMs 按模式取常规或整页超时。
+  function startCli(id, agentId, model, schema, prompt, timeoutMs) {
     const adapter = adapters[agentId];
     const target = resolveAgent(agentId);
     if (!target) return { ok: false, code: 'missing', error: adapter.label + ' 未安装或不在 PATH 中' };
@@ -92,7 +93,7 @@ module.exports = function (ipcMain, options) {
     } catch (e) { return { ok: false, code: 'spawn', error: '无法创建 AI 工作目录：' + e.message }; }
     let child;
     try {
-      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir })), {
+      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir, model: model })), {
         cwd: workDir, env: childEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (e) {
       removeQuietly(workDir); removeQuietly(schemaFile);
@@ -100,7 +101,7 @@ module.exports = function (ipcMain, options) {
     }
     const parser = adapter.createParser();
     let buffer = '', stderr = '';
-    const entry = track(id, adapter.label, store.load().timeoutMs);
+    const entry = track(id, adapter.label, timeoutMs);
     entry.pid = function () { return child.pid; };
     entry.cancel = function () { killTree(child); };
     entry.onFinish = function (result) {
@@ -137,9 +138,9 @@ module.exports = function (ipcMain, options) {
     return { ok: true, requestId: id };
   }
 
-  function startProvider(id, provider, model, schema, prompt) {
+  function startProvider(id, provider, model, schema, prompt, timeoutMs) {
     if (!runner) return { ok: false, code: 'spawn', error: UNSUPPORTED };
-    const entry = track(id, provider.name + ' · ' + model, store.load().timeoutMs);
+    const entry = track(id, provider.name + ' · ' + model, timeoutMs);
     let handle = null, cancelRequested = false;
     entry.cancel = function () { cancelRequested = true; if (handle) handle.cancel(); };
     entry.onFinish = function (result) {
@@ -179,7 +180,10 @@ module.exports = function (ipcMain, options) {
         } catch (e) { resolve({ id: id, label: adapters[id].label, available: false, version: '', reason: '无法运行：' + e.message }); }
       });
     }));
-    return { agents: agents };
+    // 附上各 agent 的模型预设，供 AI 页签的「CLI 模型」下拉使用；设置仍只经 ai-get-settings 读取。
+    return { agents: agents.map(function (agent) {
+      return Object.assign({}, agent, { models: Array.isArray(adapters[agent.id].models) ? adapters[agent.id].models : [] });
+    }) };
   });
 
   ipcMain.handle('ai-run', async function (event, payload) {
@@ -195,11 +199,17 @@ module.exports = function (ipcMain, options) {
     } else if (!(target && target.type === 'cli' && has(adapters, target.id))) {
       return { ok: false, code: 'agent', error: '未知的 agent 或模型' };
     }
+    // 本机 agent 的目标可附带 model（缺省或空串＝CLI 默认模型）；服务商的模型已按设置中的模型列表校验。
+    if (!provider && target.model !== undefined && !protocol.isValidModel(target.model)) return { ok: false, code: 'model', error: '模型名称无效' };
     let schema;
     try { schema = protocol.schemaFor(payload.mode); } catch (e) { return { ok: false, code: 'mode', error: e.message }; }
     if (typeof payload.prompt !== 'string' || !payload.prompt || payload.prompt.length > 400000) return { ok: false, code: 'prompt', error: '提示词为空或过长' };
+    // 新建原型生成整页 HTML，用整页超时；改元件用常规超时。两类目标一致。
+    const settings = store.load();
+    const timeoutMs = payload.mode === 'create' ? settings.wholePageTimeoutMs : settings.timeoutMs;
     const id = crypto.randomBytes(8).toString('hex');
-    return provider ? startProvider(id, provider, target.model, schema, payload.prompt) : startCli(id, target.id, schema, payload.prompt);
+    return provider ? startProvider(id, provider, target.model, schema, payload.prompt, timeoutMs)
+      : startCli(id, target.id, target.model, schema, payload.prompt, timeoutMs);
   });
 
   ipcMain.handle('ai-cancel', async function (event, payload) {
@@ -215,7 +225,8 @@ module.exports = function (ipcMain, options) {
     if (!trusted(event)) return { ok: false, error: '拒绝访问' };
     const allowed = {};
     // 隐私同意只能经 ai-confirm-privacy 的确认对话框写入，渲染层不能直接设置。
-    ['defaultTarget', 'timeoutMs', 'wholePageTimeoutMs'].forEach(function (key) { if (has(partial, key)) allowed[key] = partial[key]; });
+    // models 为本机 CLI agent 的模型偏好，由设置存储统一校验。
+    ['defaultTarget', 'timeoutMs', 'wholePageTimeoutMs', 'models'].forEach(function (key) { if (has(partial, key)) allowed[key] = partial[key]; });
     return store.saveGeneral(allowed);
   });
   ipcMain.handle('ai-save-provider', async function (event, payload) {
@@ -276,13 +287,16 @@ module.exports = function (ipcMain, options) {
       type: 'info', buttons: ['继续', '取消'], defaultId: 0, cancelId: 1, noLink: true,
       message: 'AI 助手会把所选元件的 HTML 和页面概要发送给所选 agent 或模型服务商处理',
       detail: 'Claude Code：内置工具和 MCP 全部禁用。\nCodex：只启用只读沙箱，限制写入，但仍可能读取本机文件，并可能加载你的全局配置。\n' +
-        '本机 agent 使用你在本机已登录的账号；直连模型服务商时，内容会发送到你填写的 Base URL，并使用你提供的 API Key。确认后不再提示。' });
+        '本机 agent 使用你在本机已登录的账号；直连模型服务商时，内容会发送到你填写的 Base URL，并使用你提供的 API Key。' +
+        'AI 会话记录会保存在本机。确认后不再提示。' });
     if (result.response !== 0) return false;
     store.saveGeneral({ privacyAcknowledged: true });
     return true;
   });
 
   return {
+    // 会话记录服务据此拒绝在隐私确认之前写盘。
+    isPrivacyAcknowledged: function () { return store.load().privacyAcknowledged; },
     cancelAll: function () { if (active) { const current = active; active = null; clearTimeout(current.timer); current.cancel(); } },
     activePid: function () { return active ? active.pid() : 0; }
   };
