@@ -17,6 +17,8 @@ assert.deepStrictEqual(claudeArgs, ['-p', '--output-format', 'stream-json', '--v
   '--strict-mcp-config', '--setting-sources', 'user,project', '--settings', '{"disableAllHooks":true}',
   '--disable-slash-commands', '--no-session-persistence',
   '--json-schema', '{"type":"object"}']);
+assert.deepStrictEqual(claude.buildArgs({ schema, schemaFile: '', workDir: 'W', model: 'opus' }),
+  claudeArgs.concat(['--model', 'opus']));
 assert.ok(!claudeArgs.includes('--bare'), '不能使用 --bare：它不读取 OAuth 登录');
 // 回归：必须加载用户级设置（凭据在 ~/.claude/settings.json 的 env 里），且同时禁用 hooks，不得回退到 project 单源。
 const sources = claudeArgs[claudeArgs.indexOf('--setting-sources') + 1];
@@ -27,6 +29,8 @@ assert.strictEqual(claudeArgs[claudeArgs.indexOf('--tools') + 1], '', '内置工
 assert.strictEqual(claude.needsSchemaFile, false);
 assert.deepStrictEqual(codex.buildArgs({ schema, schemaFile: 'S.json', workDir: 'W' }),
   ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-schema', 'S.json', '-C', 'W', '-']);
+assert.deepStrictEqual(codex.buildArgs({ schema, schemaFile: 'S.json', workDir: 'W', model: 'gpt-5' }),
+  ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-schema', 'S.json', '-C', 'W', '-m', 'gpt-5', '-']);
 assert.strictEqual(codex.needsSchemaFile, true);
 
 let events = feed(claude, 'claude-auth-fail.jsonl', 1);

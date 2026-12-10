@@ -11,6 +11,7 @@
 <header class="toolbar">
   <div class="brand"><span class="logo" aria-hidden="true"></span><span>原型编辑器</span></div>
   <div class="toolbar-group file-actions" role="group" aria-label="文件操作">
+    <button id="btn-new" type="button" title="新建原型（Ctrl+N）" aria-label="新建原型"><span class="tool-symbol" aria-hidden="true">＋</span></button>
     <button id="btn-open" type="button"><span class="tool-symbol folder-symbol" aria-hidden="true"></span>打开原型</button>
     <button id="btn-refresh" type="button" title="重新读取磁盘上的原型"><span class="tool-symbol" aria-hidden="true">↻</span>刷新</button>
     <button id="btn-save" type="button" class="primary">保存并覆盖</button>
@@ -110,9 +111,13 @@
     <div class="canvas" id="canvas">
       <div class="canvas-empty" id="canvas-empty">
         <div class="canvas-illustration" aria-hidden="true"><span class="wire-window"><i></i><i></i><i></i></span><span class="wire-selection"></span></div>
-        <h2>打开一个 HTML 原型</h2>
+        <h2>打开或新建 HTML 原型</h2>
         <p>在画布中选择元件，调整布局、样式和交互。</p>
-        <button id="btn-open-canvas" type="button" class="primary"><span class="tool-symbol folder-symbol" aria-hidden="true"></span>打开原型</button>
+        <div class="canvas-empty-actions">
+          <button id="btn-open-canvas" type="button" class="primary"><span class="tool-symbol folder-symbol" aria-hidden="true"></span>打开原型</button>
+          <button id="btn-new-canvas" type="button">新建空白原型</button>
+          <button id="btn-ai-create-canvas" type="button">用 AI 新建原型</button>
+        </div>
       </div>
     </div>
     <div id="ai-quick" class="ai-quick" hidden></div>

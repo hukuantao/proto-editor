@@ -7,7 +7,7 @@ const childProcess = require('child_process');
 const protocol = require('./src/ai-protocol');
 const { resolveCommand } = require('./ai-adapters/resolve');
 const DEFAULT_ADAPTERS = { claude: require('./ai-adapters/claude'), codex: require('./ai-adapters/codex') };
-const DEFAULT_SETTINGS = { defaultAgent: 'claude', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false };
+const DEFAULT_SETTINGS = { defaultAgent: 'claude', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, models: {} };
 
 module.exports = function (ipcMain, options) {
   const adapters = options.adapters || DEFAULT_ADAPTERS;
@@ -51,10 +51,16 @@ module.exports = function (ipcMain, options) {
     return result;
   }
   function validSettings(value) {
+    const models = value && value.models;
+    const modelPrototype = models && Object.getPrototypeOf(models);
     return value && Object.prototype.hasOwnProperty.call(adapters, value.defaultAgent) &&
       Number.isInteger(value.timeoutMs) && value.timeoutMs >= 1000 && value.timeoutMs <= 3600000 &&
       Number.isInteger(value.wholePageTimeoutMs) && value.wholePageTimeoutMs >= 1000 && value.wholePageTimeoutMs <= 3600000 &&
-      typeof value.privacyAcknowledged === 'boolean';
+      typeof value.privacyAcknowledged === 'boolean' &&
+      models && (modelPrototype === Object.prototype || modelPrototype === null) &&
+      Object.entries(models).every(function ([id, model]) {
+        return Object.prototype.hasOwnProperty.call(adapters, id) && protocol.isValidModel(model);
+      });
   }
   let memorySettings = null;
   function loadSettings() {
@@ -70,15 +76,21 @@ module.exports = function (ipcMain, options) {
   }
   function saveSettings(partial) {
     const next = Object.assign(loadSettings(), partial || {});
-    if (!validSettings(next)) return { ok: false, error: 'AI 设置无效：超时需在 1–3600 秒之间，agent 需为 claude 或 codex' };
+    if (!validSettings(next)) return { ok: false, error: 'AI 设置无效：请检查超时（1–3600 秒）、agent 和模型名称' };
     const paths = settingPaths(); let error = '';
     for (let i = 0; i < paths.length; i++) {
+      const temp = paths[i] + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
       try {
         fs.mkdirSync(path.dirname(paths[i]), { recursive: true });
-        fs.writeFileSync(paths[i], JSON.stringify(next, null, 2), 'utf8');
+        // 设置写完后再替换旧文件，避免留下半份模型偏好。
+        fs.writeFileSync(temp, JSON.stringify(next, null, 2), 'utf8');
+        fs.renameSync(temp, paths[i]);
         memorySettings = next;
         return { ok: true, settings: Object.assign({}, next) };
-      } catch (e) { error = String(e.message || e); }
+      } catch (e) {
+        error = String(e.message || e);
+        removeQuietly(temp);
+      }
     }
     memorySettings = next;
     return { ok: true, settings: Object.assign({}, next), warning: 'AI 设置无法写入磁盘，仅本次运行有效：' + error };
@@ -113,7 +125,10 @@ module.exports = function (ipcMain, options) {
         } catch (e) { resolve({ id: id, label: adapters[id].label, available: false, version: '', reason: '无法运行：' + e.message }); }
       });
     }));
-    return { agents: agents };
+    return {
+      agents: agents.map(function (agent) { return { ...agent, models: adapters[agent.id].models }; }),
+      settings: loadSettings()
+    };
   });
 
   ipcMain.handle('ai-run', async function (event, payload) {
@@ -124,6 +139,8 @@ module.exports = function (ipcMain, options) {
     let schema;
     try { schema = protocol.schemaFor(payload.mode); } catch (e) { return { ok: false, code: 'mode', error: e.message }; }
     if (typeof payload.prompt !== 'string' || !payload.prompt || payload.prompt.length > 400000) return { ok: false, code: 'prompt', error: '提示词为空或过长' };
+    const model = payload.model;
+    if (model !== undefined && !protocol.isValidModel(model)) return { ok: false, code: 'model', error: '模型名称无效' };
     const target = resolveAgent(payload.agent);
     if (!target) return { ok: false, code: 'missing', error: adapter.label + ' 未安装或不在 PATH 中' };
     const id = crypto.randomBytes(8).toString('hex');
@@ -133,10 +150,11 @@ module.exports = function (ipcMain, options) {
       fs.mkdirSync(workDir, { recursive: true });
       if (adapter.needsSchemaFile) fs.writeFileSync(schemaFile, JSON.stringify(schema), 'utf8');
     } catch (e) { return { ok: false, code: 'spawn', error: '无法创建 AI 工作目录：' + e.message }; }
-    const timeoutMs = loadSettings().timeoutMs;
+    const settings = loadSettings();
+    const timeoutMs = payload.mode === 'create' ? settings.wholePageTimeoutMs : settings.timeoutMs;
     let child;
     try {
-      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir })), {
+      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir, model: model })), {
         cwd: workDir, env: childEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (e) {
       removeQuietly(workDir); removeQuietly(schemaFile);
@@ -206,7 +224,7 @@ module.exports = function (ipcMain, options) {
     if (!trusted(event)) return { ok: false, error: '拒绝访问' };
     const allowed = {};
     // 隐私同意只能经 ai-confirm-privacy 的确认对话框写入，渲染层不能直接设置。
-    ['defaultAgent', 'timeoutMs', 'wholePageTimeoutMs'].forEach(function (key) {
+    ['defaultAgent', 'timeoutMs', 'wholePageTimeoutMs', 'models'].forEach(function (key) {
       if (partial && Object.prototype.hasOwnProperty.call(partial, key)) allowed[key] = partial[key];
     });
     return saveSettings(allowed);
@@ -223,13 +241,14 @@ module.exports = function (ipcMain, options) {
     const result = await options.dialog.showMessageBox(options.getWindow && options.getWindow(), {
       type: 'info', buttons: ['继续', '取消'], defaultId: 0, cancelId: 1, noLink: true,
       message: 'AI 助手会把所选元件的 HTML 和页面概要发送给所选 agent 的服务商处理',
-      detail: 'Claude Code：内置工具和 MCP 全部禁用。\nCodex：只启用只读沙箱，限制写入，但仍可能读取本机文件，并可能加载你的全局配置。\nagent 使用你在本机已登录的账号。确认后不再提示。' });
+      detail: 'Claude Code：内置工具和 MCP 全部禁用。\nCodex：只启用只读沙箱，限制写入，但仍可能读取本机文件，并可能加载你的全局配置。\nagent 使用你在本机已登录的账号。会话记录会保存在本机。确认后不再提示。' });
     if (result.response !== 0) return false;
     saveSettings({ privacyAcknowledged: true });
     return true;
   });
 
   return {
+    isPrivacyAcknowledged: function () { return loadSettings().privacyAcknowledged; },
     cancelAll: function () { if (active) { killTree(active.child); clearTimeout(active.timer); active = null; } },
     activePid: function () { return active && active.child ? active.child.pid : 0; }
   };

@@ -6,6 +6,8 @@ const panelControls = fs.readFileSync('src/panel-controls.js', 'utf8'), css = fs
 assert.match(html, /<button id="inspector-tab-ai"[^>]*aria-controls="inspector-ai"[^>]*>AI<\/button>/);
 assert.match(html, /<div id="inspector-ai" role="tabpanel" aria-labelledby="inspector-tab-ai" hidden><\/div>\s*<\/aside>/);
 assert.match(html, /<div id="ai-quick" class="ai-quick" hidden><\/div>/);
+assert.match(html, /class="toolbar-group file-actions"[^>]*>\s*<button id="btn-new"[^>]*title="新建原型（Ctrl\+N）"/);
+assert.match(html, /id="canvas-empty"[\s\S]*?<button id="btn-new-canvas"[^>]*>新建空白原型<\/button>/);
 const order = ['ai-protocol.js', 'ai-panel.js', 'editor.js'].map(name => html.indexOf('<script src="' + name + '"></script>'));
 assert.ok(order.every(i => i > 0) && order[0] < order[1] && order[1] < order[2], 'AI 脚本在 editor.js 之前加载');
 assert.match(panelControls, /inspector-tab-ai/);
@@ -30,7 +32,7 @@ assert.match(editor, /cmd: 'ai-context'[^\n]*'pe-ai-result', AI_REQUEST_TIMEOUT\
 assert.match(editor, /cmd: 'ai-preview'[^\n]*'pe-ai-result', AI_REQUEST_TIMEOUT\)/);
 assert.match(editor, /if \(!result\) historyRequest\(\{ cmd: 'history-apply', direction: 'undo', ids: \[previewId\] \}, 'pe-history-result'\);/);
 // 页面重载会清掉画布上的预览，面板待确认状态随之失效。
-assert.match(editor, /function loadPreview\(restore\) \{\s*if \(aiPanel\) aiPanel\.resetPreview\(\);/);
+assert.match(editor, /function loadPreview\(restore, createdPath\) \{\s*if \(aiPanel\) aiPanel\.resetPreview\(\);/);
 assert.match(editor, /window\.__peSaveForClose = async function \(\) \{\s*if \(!\(await aiGuard\('关闭窗口'\)\)\) return false;/);
 // 待确认的预览不进补丁栈（isDirty 为 false），但关闭窗口会丢弃它：上报给主进程的脏状态要把它算进去，
 // 面板进入/离开待确认时通过 host.pendingChanged 重新上报，否则页面干净时关闭窗口不会弹保存询问。

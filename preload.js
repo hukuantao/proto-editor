@@ -12,6 +12,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pe', {
   getRuntime: () => ipcRenderer.invoke('get-runtime'),
+  createPrototype: () => ipcRenderer.invoke('create-prototype'),
   openFile: () => ipcRenderer.invoke('open-file'),
   openRecentFile: (filePath) => ipcRenderer.invoke('open-recent-file', filePath),
   activatePageDocument: (filePath) => ipcRenderer.invoke('activate-page-document', filePath),
@@ -58,11 +59,17 @@ contextBridge.exposeInMainWorld('pe', {
   ai: {
     detect: () => ipcRenderer.invoke('ai-detect'),
     run: (payload) => ipcRenderer.invoke('ai-run', payload),
+    saveCreatedPrototype: (html) => ipcRenderer.invoke('ai-save-created', { html }),
     cancel: (requestId) => ipcRenderer.invoke('ai-cancel', { requestId }),
     getSettings: () => ipcRenderer.invoke('ai-get-settings'),
     saveSettings: (settings) => ipcRenderer.invoke('ai-save-settings', settings),
     confirmPending: (label) => ipcRenderer.invoke('ai-confirm-pending', label),
     confirmPrivacy: () => ipcRenderer.invoke('ai-confirm-privacy'),
-    onEvent: (callback) => ipcRenderer.on('ai-event', (_event, value) => callback(value))
+    onEvent: (callback) => ipcRenderer.on('ai-event', (_event, value) => callback(value)),
+    listSessions: () => ipcRenderer.invoke('ai-list-sessions'),
+    loadSession: (id) => ipcRenderer.invoke('ai-load-session', id),
+    newSession: () => ipcRenderer.invoke('ai-new-session'),
+    appendSession: (payload) => ipcRenderer.invoke('ai-append-session', payload),
+    deleteSession: (id) => ipcRenderer.invoke('ai-delete-session', id)
   }
 });

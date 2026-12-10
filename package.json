@@ -19,7 +19,7 @@
     "electronFuses": {
       "runAsNode": false
     },
-    "files": ["main.js", "preload.js", "page-service.js", "custom-components.js", "recovery-service.js", "ai-service.js", "ai-adapters/**/*", "src/**/*"],
+    "files": ["main.js", "preload.js", "page-service.js", "custom-components.js", "recovery-service.js", "ai-service.js", "ai-sessions.js", "ai-adapters/**/*", "src/**/*"],
     "win": {
       "artifactName": "ProtoEditor-Setup-${version}-${arch}.${ext}",
       "signAndEditExecutable": false

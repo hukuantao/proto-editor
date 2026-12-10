@@ -79,7 +79,7 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
 
   // 设置持久化与默认值。
   const settings = await s.handlers['ai-get-settings']('trusted');
-  assert.deepStrictEqual(settings, { defaultAgent: 'claude', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false });
+  assert.deepStrictEqual(settings, { defaultAgent: 'claude', timeoutMs: 240000, wholePageTimeoutMs: 600000, privacyAcknowledged: false, models: {} });
   assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { defaultAgent: 'codex' })).settings.defaultAgent, 'codex');
   assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { defaultAgent: 'evil' })).ok, false);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'ai-settings.json'), 'utf8')).defaultAgent, 'codex');
