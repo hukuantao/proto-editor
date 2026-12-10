@@ -282,6 +282,8 @@
         var draft = state.draft;
         var result = await api.saveProvider(payload, key ? key : state.keyCleared ? null : undefined);
         if (!result || !result.ok) { if (state.draft === draft) say((result && result.error) || '保存失败', true); return; }
+        // 先把返回的服务商 id 记到草稿上（仅当草稿未切换时）：之后读取设置若失败，再次保存是更新而不是新建重复的服务商。
+        if (state.draft === draft) draft.id = result.provider.id;
         // 保存已落盘：无论草稿是否已切换，都刷新设置、导航并通知面板；只有仍是原草稿时才把界面切到保存后的状态。
         state.settings = await api.getSettings();
         if (state.draft !== draft) { renderNav(); host.changed(); return; }

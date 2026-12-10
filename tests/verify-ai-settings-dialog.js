@@ -230,5 +230,41 @@ function input(id, value) { $(id).value = value; $(id).dispatchEvent(new dom.win
   assert.strictEqual(dialog.isOpen(), false);
   process.off('unhandledRejection', onUnhandled);
   assert.deepStrictEqual(unhandled, [], '关闭后异步返回不应抛错');
+
+  // 7. 保存成功后读取设置失败：已保存的服务商 id 必须先记到草稿上，再次保存是更新而不是新建重复的服务商。
+  const dom7 = new JSDOM('<div id="mask" class="modal-mask" hidden></div>');
+  const doc7 = dom7.window.document, $7 = id => doc7.getElementById(id);
+  let stored7 = [], nextId7 = 1, failGetOnce = false;
+  const saves7 = [];
+  const api7 = Object.assign({}, api, {
+    getSettings: async () => {
+      if (failGetOnce) { failGetOnce = false; throw new Error('读取设置失败'); }
+      return Object.assign({}, settings, { providers: JSON.parse(JSON.stringify(stored7)) });
+    },
+    saveProvider: async (provider, apiKey) => {
+      saves7.push({ id: provider.id, apiKey });
+      const id = provider.id || 'p-0000000' + (nextId7++);
+      const saved = Object.assign({ hasKey: false, keyHint: '', keyError: '' }, provider, { id });
+      stored7 = stored7.filter(p => p.id !== id).concat([saved]);
+      return { ok: true, provider: saved };
+    }
+  });
+  const rejections7 = [];
+  const onRejection7 = e => rejections7.push(e);
+  process.on('unhandledRejection', onRejection7);
+  const dialog7 = Dialog.create({ document: doc7, mask: $7('mask'), api: api7, host, presets, targets });
+  await dialog7.open();
+  $7('ai-preset').value = 'ollama'; $7('ai-provider-add').click(); await settle();
+  failGetOnce = true;
+  $7('ai-provider-save').click(); await settle();
+  assert.strictEqual(stored7.length, 1, '第一次保存新建了一个服务商');
+  assert.strictEqual(rejections7.length, 1, '读取设置失败向外抛出一次（由宿主处理）');
+  $7('ai-provider-save').click(); await settle();
+  assert.strictEqual(stored7.length, 1, '读取设置失败后再次保存，不得新建重复的服务商');
+  assert.strictEqual(saves7[0].id, undefined, '第一次保存没有 id');
+  assert.strictEqual(saves7[1].id, stored7[0].id, '第二次保存带上第一次返回的 id，走更新');
+  process.off('unhandledRejection', onRejection7);
+  dom7.window.close();
+
   console.log('AI 设置对话框检查通过');
 })().catch(e => { console.error(e); process.exit(1); });

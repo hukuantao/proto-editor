@@ -227,6 +227,7 @@ module.exports = function (ipcMain, options) {
     return store.deleteProvider(payload && payload.id);
   });
   // 对话框里尚未保存的草稿也能拉取模型和测试；Key 取参数里的新值，否则取已保存的值。
+  // 已保存的 Key 只发往同一来源：草稿的 Base URL 换了来源又没填新 Key 时直接报错，不发请求。
   function draftOf(payload) {
     const draft = payload && payload.draft;
     if (!draft || (draft.protocol !== 'openai' && draft.protocol !== 'anthropic')) return { error: '协议无效' };
@@ -235,7 +236,14 @@ module.exports = function (ipcMain, options) {
     const params = createSettingsStore.normalizeParams({ headers: draft.headers });
     if (params.error) return { error: params.error };
     let key = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
-    if (!key && typeof payload.providerId === 'string') key = store.getKey(payload.providerId);
+    if (!key && typeof payload.providerId === 'string') {
+      const saved = store.getKey(payload.providerId);
+      if (saved) {
+        const stored = store.getProvider(payload.providerId);
+        if (!stored || !createSettingsStore.sameOrigin(stored.baseUrl, draft.baseUrl)) return { error: 'Base URL 已更改，请重新填写 API Key' };
+        key = saved;
+      }
+    }
     const name = typeof draft.name === 'string' && draft.name.trim() ? draft.name.trim().slice(0, 40) : '服务商';
     return { input: { name: name, protocol: draft.protocol, baseUrl: draft.baseUrl.trim(), headers: params.params.headers, key: key } };
   }

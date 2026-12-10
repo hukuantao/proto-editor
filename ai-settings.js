@@ -28,6 +28,10 @@ function validBaseUrl(value) {
   if (url.search || url.hash) return 'Base URL 不能包含查询参数或 #';
   return '';
 }
+// 两个 Base URL 的来源（协议 + 主机 + 端口）是否相同；解析失败一律视为不同。已保存的 Key 只允许发往同一来源。
+function sameOrigin(a, b) {
+  try { return new URL(a).origin === new URL(b).origin; } catch (e) { return false; }
+}
 function normalizeParams(raw) {
   const p = raw || {};
   const temperature = p.temperature == null || p.temperature === '' ? null : Number(p.temperature);
@@ -126,7 +130,15 @@ module.exports = function createSettingsStore(options) {
   function sanitize(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const value = migrate(raw);
-    if (!validGeneral(value)) return null;
+    // 单个常规字段无效时只让该字段回退默认值并写日志，不丢弃整个文件，否则其中的服务商会在下次保存时被覆盖掉。
+    function general(key, valid) {
+      if (valid(value[key])) return value[key];
+      log('AI 设置项 ' + key + ' 无效，已恢复默认值');
+      return DEFAULTS[key];
+    }
+    const timeoutMs = general('timeoutMs', validTimeout);
+    const wholePageTimeoutMs = general('wholePageTimeoutMs', validTimeout);
+    const privacyAcknowledged = general('privacyAcknowledged', function (v) { return typeof v === 'boolean'; });
     const providers = [];
     (Array.isArray(value.providers) ? value.providers : []).slice(0, MAX_PROVIDERS).forEach(function (p) {
       const result = normalizeProvider(p);
@@ -137,8 +149,10 @@ module.exports = function createSettingsStore(options) {
       providers.push(provider);
     });
     const target = normalizeTarget(value.defaultTarget);
-    return { version: 2, defaultTarget: target !== undefined && validTarget(target, providers) ? target : null,
-      timeoutMs: value.timeoutMs, wholePageTimeoutMs: value.wholePageTimeoutMs, privacyAcknowledged: value.privacyAcknowledged, providers: providers };
+    const targetOk = target !== undefined && validTarget(target, providers);
+    if (!targetOk && value.defaultTarget != null) log('AI 设置项 defaultTarget 无效或指向已不存在的模型，已重置为未设置');
+    return { version: 2, defaultTarget: targetOk ? target : null,
+      timeoutMs: timeoutMs, wholePageTimeoutMs: wholePageTimeoutMs, privacyAcknowledged: privacyAcknowledged, providers: providers };
   }
   function load() {
     if (memory) return clone(memory);
@@ -152,16 +166,22 @@ module.exports = function createSettingsStore(options) {
     return clone(DEFAULTS);
   }
   // 返回空字符串表示写盘成功，否则返回提示文案（设置仍在本次运行内生效）。
+  // 原子写入：先写同目录下的临时文件，再改名覆盖目标，写到一半出错时原文件保持不变。
   function write(next) {
     const list = paths();
     let error = '';
     for (let i = 0; i < list.length; i++) {
+      const temp = list[i] + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
       try {
         fs.mkdirSync(path.dirname(list[i]), { recursive: true });
-        fs.writeFileSync(list[i], JSON.stringify(next, null, 2), 'utf8');
+        fs.writeFileSync(temp, JSON.stringify(next, null, 2), 'utf8');
+        fs.renameSync(temp, list[i]);
         memory = clone(next);
         return '';
-      } catch (e) { error = String(e.message || e); }
+      } catch (e) {
+        error = String(e.message || e);
+        try { fs.rmSync(temp, { force: true }); } catch (ignored) { /* 临时文件清理失败不影响提示。 */ }
+      }
     }
     memory = clone(next);
     return 'AI 设置无法写入磁盘，仅本次运行有效：' + error;
@@ -216,6 +236,10 @@ module.exports = function createSettingsStore(options) {
     if (input.id && index < 0) return { ok: false, error: '服务商不存在，可能已被删除' };
     if (index < 0 && current.providers.length >= MAX_PROVIDERS) return { ok: false, error: '服务商最多 ' + MAX_PROVIDERS + ' 个' };
     const previous = index >= 0 ? current.providers[index] : null;
+    // 已保存 Key 的服务商换了 Base URL 的来源时，必须重新填写 Key，旧 Key 不会跟着发往新地址；此时不改动任何内容。
+    if (previous && apiKey === undefined && (previous.apiKey || sessionKeys.has(previous.id)) && !sameOrigin(previous.baseUrl, normalized.provider.baseUrl)) {
+      return { ok: false, error: 'Base URL 已更改，请重新填写 API Key（旧 Key 不会用于新地址）' };
+    }
     const provider = Object.assign({ id: previous ? previous.id : newId(current.providers) }, normalized.provider);
     const warnings = [];
     if (apiKey === undefined) {
@@ -257,4 +281,5 @@ module.exports = function createSettingsStore(options) {
   return { load: load, view: view, saveGeneral: saveGeneral, saveProvider: saveProvider, deleteProvider: deleteProvider, getProvider: getProvider, getKey: getKey };
 };
 module.exports.validBaseUrl = validBaseUrl;
+module.exports.sameOrigin = sameOrigin;
 module.exports.normalizeParams = normalizeParams;

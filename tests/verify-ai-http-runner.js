@@ -182,5 +182,33 @@ function hang() {
   const capped = await runner.listModels({ name: 'A', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', headers: [], key: 'sk-secret' });
   assert.strictEqual(capped.ok, true); assert.strictEqual(pages, 10); assert.strictEqual(capped.models.length, 10);
 
+  // 15（新增）. 先脱敏再截断：服务商回显的 Key 恰好跨过截断边界时，不能留下 Key 的前几位。
+  const longKey = 'sk-secret-ABCDEFGH-1234';
+  const noPrefix = (text, n) => { assert.ok(!text.includes(longKey.slice(0, n)), '不应含 Key 前 ' + n + ' 位：' + text.slice(-40)); assert.ok(text.includes('***'), '应含脱敏标记：' + text.slice(-40)); };
+  // Key 从第 295 位开始：截断到 300 字时只剩前 5 位；从第 290 位开始则剩前 10 位（含前 8 位）。
+  for (const [offset, kept] of [[295, 5], [290, 8]]) {
+    // JSON 错误体的 error.message。
+    let r = await runChat(createRunner({ fetch: async () => json({ error: { message: 'a'.repeat(offset) + longKey } }, 401) }), { provider: provider(), key: longKey });
+    noPrefix(r.at(-1).message, kept);
+    // 非 JSON 的错误体原文。
+    r = await runChat(createRunner({ fetch: async () => new Response('b'.repeat(offset) + longKey, { status: 500 }) }), { provider: provider(), key: longKey });
+    noPrefix(r.at(-1).message, kept);
+    // 模型列表与测试连接的错误。
+    const listed = await createRunner({ fetch: async () => json({ error: { message: 'c'.repeat(offset) + longKey } }, 403) })
+      .listModels({ name: 'A', protocol: 'openai', baseUrl: 'https://x.com/v1', headers: [], key: longKey });
+    noPrefix(listed.error, kept);
+    const tested15 = await createRunner({ fetch: async () => json({ error: { message: 'd'.repeat(offset) + longKey } }, 429) })
+      .testProvider({ name: 'A', protocol: 'openai', baseUrl: 'https://x.com/v1', headers: [], key: longKey, model: 'm' });
+    noPrefix(tested15.error, kept);
+  }
+  // 非流式响应不是 JSON：只保留前 200 字，Key 从第 195 位开始。
+  const notJson = await runChat(createRunner({ fetch: async () => new Response('e'.repeat(195) + longKey, { status: 200 }) }), { provider: provider({ stream: false }), key: longKey });
+  assert.strictEqual(notJson.at(-1).type, 'error'); noPrefix(notJson.at(-1).message, 5);
+  // 测试连接成功时的回复只取前 50 字：回显的 Key 跨过边界也不能留下前几位。
+  const echoed = await createRunner({ fetch: async () => json({ choices: [{ message: { content: 'f'.repeat(45) + longKey }, finish_reason: 'stop' }] }) })
+    .testProvider({ name: 'A', protocol: 'openai', baseUrl: 'https://x.com/v1', headers: [], key: longKey, model: 'm' });
+  assert.strictEqual(echoed.ok, true); noPrefix(echoed.reply, 5);
+  assert.strictEqual(echoed.reply.length <= 50, true, '回复仍截断到 50 字');
+
   console.log('直连运行器检查通过');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -9,7 +9,7 @@
     var doc = options.document, mount = options.mount, api = options.api, host = options.host, protocol = options.protocol, targets = options.targets;
     // starting：ai-run 回复尚未处理；early 暂存这期间到达的事件；runItem 记录本次运行的目标（用于进度与登录提示）。
     var state = { phase: 'idle', agents: [], groups: [], starting: false, early: [], runItem: null, settings: null, selection: null, history: [], requestId: '', startedAt: 0,
-      timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false, sending: false, pendingNotified: false };
+      lastProgress: '', timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false, sending: false, pendingNotified: false };
     var seq = 0;
     function el(tag, cls, text) { var node = doc.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; }
     function button(id, text, cls) { var node = el('button', cls || '', text); node.type = 'button'; node.id = id; return node; }
@@ -68,12 +68,15 @@
       state.pendingNotified = now;
       if (typeof host.pendingChanged === 'function') host.pendingChanged();
     }
+    // 进度行：优先显示主进程推送的最近一次进度文本，没有时退回「<名称> 生成中…」；两种情况都附上已用秒数。
+    function renderProgress() {
+      var seconds = Math.round((Date.now() - state.startedAt) / 1000) + 's';
+      progressText.textContent = state.lastProgress ? state.lastProgress + ' · ' + seconds : agentLabel(state.runItem) + ' 生成中… ' + seconds;
+    }
     function startTimer() {
       stopTimer();
-      var label = agentLabel(state.runItem);
-      function tickText() { progressText.textContent = label + ' 生成中… ' + Math.round((Date.now() - state.startedAt) / 1000) + 's'; }
-      tickText();
-      state.timer = (doc.defaultView || globalThis).setInterval(tickText, 1000);
+      renderProgress();
+      state.timer = (doc.defaultView || globalThis).setInterval(renderProgress, 1000);
     }
     function stopTimer() { if (state.timer) { (doc.defaultView || globalThis).clearInterval(state.timer); state.timer = null; } }
     function checkedPatches() { return state.items.filter(function (i) { return i.ok && i.checked; }).map(function (i) { return i.patch; }); }
@@ -90,22 +93,24 @@
     }
     function clearItems() { state.items = []; state.previewId = ''; renderItems(); }
 
-    // 读取本机 agent 与服务商模型，重建下拉；已选项仍可用时保持不变，否则按默认目标或第一个可用项选择。
+    // 读取本机 agent 与服务商模型，重建下拉；选择顺序：设置中的默认目标（当前可用时）、重建前已选的项（仍可用时）、第一个可用项。
     async function refreshTargets() {
       var detected = await api.detect(), settings = await api.getSettings();
       state.agents = (detected && detected.agents) || []; state.settings = settings;
       state.groups = targets.list(state.agents, settings.providers || []);
-      var current = agentSelect.value ? targets.parse(agentSelect.value) : settings.defaultTarget;
+      var previousKey = agentSelect.value;
       targets.fill(doc, agentSelect, state.groups, '请在设置中添加模型服务商');
-      var pick = targets.preferred(state.groups, current);
-      agentSelect.value = pick ? pick.key : '';
+      var available = targets.flatten(state.groups).filter(function (i) { return i.available; });
+      function usable(key) { return !!key && available.some(function (i) { return i.key === key; }); }
+      var defaultKey = targets.keyOf(settings.defaultTarget);
+      agentSelect.value = usable(defaultKey) ? defaultKey : usable(previousKey) ? previousKey : available.length ? available[0].key : '';
       render();
     }
 
     async function run(retryError) {
       var prompt = protocol.buildPrompt({ mode: 'edit', instruction: state.instruction, context: state.context, history: state.history, retryError: retryError });
       var previousId = state.requestId;
-      state.runItem = currentItem();
+      state.runItem = currentItem(); state.lastProgress = '';
       // 回复处理前主进程可能已发出事件（此时 requestId 尚未记录）：先暂存，回复后只重放本次请求的事件。
       state.starting = true; state.early = [];
       var response, early;
@@ -245,7 +250,7 @@
       // ai-run 回复尚未处理时先暂存；回复后由 run() 重放，只有 requestId 与本次运行一致的事件才生效。
       if (state.starting) { if (event) state.early.push(event); return; }
       if (!event || event.requestId !== state.requestId || state.phase !== 'running') return;
-      if (event.type === 'progress') { progressText.textContent = event.text + ' · ' + Math.round((Date.now() - state.startedAt) / 1000) + 's'; return; }
+      if (event.type === 'progress') { state.lastProgress = event.text; renderProgress(); return; }
       if (event.type === 'result') { onResult(event.data); return; }
       var item = state.runItem;
       var message = event.code === 'auth' && item && item.kind === 'cli' ? item.name + ' 未登录：' + (LOGIN_HINT[item.agentId] || '请先登录') : event.message;

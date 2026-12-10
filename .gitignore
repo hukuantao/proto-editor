@@ -9,3 +9,5 @@
 /exports/
 /dsh-image-gen/
 /.shortcut-baseline/
+/ai-settings.json
+/ai-settings.json.*.tmp

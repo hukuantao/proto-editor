@@ -116,5 +116,58 @@ const stylePatch = { op: 'style', ref: 'r1', value: null, css: [{ property: 'col
   assert.ok(!t.calls.run.at(-1).prompt.includes('第一轮'), '新会话不带之前的对话');
   t.panel.handleEvent({ requestId: 'r' + t.calls.run.length, type: 'error', code: 'cancelled', message: '已取消' });
   assert.strictEqual(t.panel.phase(), 'idle');
+
+  // 8. 流式进度：主进程推送的进度文本不能被每秒一次的计时刷新覆盖；新一轮运行时清空。
+  t = setup(Object.assign({ defaultTarget: target, providers: [ollama] }, base), [{ id: 'claude', label: 'Claude Code', available: true }]);
+  await t.panel.ready;
+  t.panel.setSelection({ selector: '#btn' });
+  const ticks = [];
+  let fakeNow = 1000000;
+  const realNow = Date.now;
+  Date.now = () => fakeNow;
+  t.dom.window.setInterval = fn => { ticks.push(fn); return ticks.length; };
+  t.dom.window.clearInterval = () => {};
+  try {
+    const progressLine = () => t.doc.querySelector('#ai-progress .ai-progress-text').textContent;
+    await t.panel.send('看进度');
+    const rid = 'r' + t.calls.run.length;
+    assert.match(progressLine(), /^Ollama · qwen2\.5:7b 生成中… 0s$/, '没有进度事件时显示默认文案');
+    t.panel.handleEvent({ requestId: rid, type: 'progress', text: 'Ollama · qwen2.5:7b 生成中，已接收 1,234 字' });
+    assert.strictEqual(progressLine(), 'Ollama · qwen2.5:7b 生成中，已接收 1,234 字 · 0s', '进度事件立即显示');
+    fakeNow += 1000; ticks.at(-1)();
+    assert.strictEqual(progressLine(), 'Ollama · qwen2.5:7b 生成中，已接收 1,234 字 · 1s', '计时刷新后仍显示最近一次进度，只更新秒数');
+    t.panel.handleEvent({ requestId: rid, type: 'progress', text: 'Ollama · qwen2.5:7b 生成中，已接收 2,000 字' });
+    fakeNow += 1000; ticks.at(-1)();
+    assert.strictEqual(progressLine(), 'Ollama · qwen2.5:7b 生成中，已接收 2,000 字 · 2s');
+    t.panel.handleEvent({ requestId: rid, type: 'error', code: 'cancelled', message: '已取消' });
+    assert.strictEqual(t.panel.phase(), 'idle');
+    // 新一轮不沿用上一轮的进度文本。
+    await t.panel.send('再来一轮');
+    assert.match(progressLine(), /^Ollama · qwen2\.5:7b 生成中… 0s$/, '新一轮运行清空上一轮的进度');
+    t.panel.handleEvent({ requestId: 'r' + t.calls.run.length, type: 'error', code: 'cancelled', message: '已取消' });
+  } finally { Date.now = realNow; }
+
+  // 9. 默认模型：在设置里改了默认模型后刷新，下拉应跟随；默认项不可用时保留当前选择，再不行选第一个可用项。
+  const multi = Object.assign({}, ollama, { models: [{ id: 'qwen2.5:7b', enabled: true, manual: false }, { id: 'llama3', enabled: true, manual: false }] });
+  const live = Object.assign({ defaultTarget: target, providers: [multi] }, base);
+  t = setup(live, [{ id: 'claude', label: 'Claude Code', available: true }]);
+  await t.panel.ready;
+  const liveSelect = t.doc.getElementById('ai-agent');
+  assert.strictEqual(liveSelect.value, 'provider:p-00000001:qwen2.5:7b');
+  live.defaultTarget = { type: 'provider', providerId: 'p-00000001', model: 'llama3' };
+  await t.panel.refresh();
+  assert.strictEqual(liveSelect.value, 'provider:p-00000001:llama3', '设置里的默认模型变化后，刷新应选中新的默认模型');
+  // 默认目标当前不可用（本机 codex 未检测到）：保留当前选择。
+  live.defaultTarget = { type: 'cli', id: 'codex' };
+  await t.panel.refresh();
+  assert.strictEqual(liveSelect.value, 'provider:p-00000001:llama3', '默认项不可用时保留当前选择');
+  // 默认为空：同样保留当前选择。
+  live.defaultTarget = null;
+  await t.panel.refresh();
+  assert.strictEqual(liveSelect.value, 'provider:p-00000001:llama3');
+  // 当前选择与默认项都不再可用：选第一个可用项。
+  multi.models = [{ id: 'qwen2.5:7b', enabled: false, manual: false }, { id: 'llama3', enabled: false, manual: false }];
+  await t.panel.refresh();
+  assert.strictEqual(liveSelect.value, 'cli:claude', '都不可用时选第一个可用项');
   console.log('AI 页签服务商与新会话检查通过');
 })().catch(e => { console.error(e); process.exit(1); });

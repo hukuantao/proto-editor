@@ -31,17 +31,18 @@ function cleanResult(result, key) {
   return result.ok ? result : Object.assign({}, result, { error: scrubText(result.error, key) });
 }
 
-function detailOf(text) {
+// 先对完整文本脱敏，再截断：否则 Key 恰好跨过截断边界时，会留下 Key 的前几位。
+function detailOf(text, key) {
   try {
     const json = JSON.parse(text);
     const value = json && json.error ? (json.error.message || json.error) : json && json.message;
-    if (typeof value === 'string') return value.slice(0, 300);
+    if (typeof value === 'string') return scrubText(value, key).slice(0, 300);
   } catch (e) { /* 不是 JSON 时用原文。 */ }
-  return String(text || '').trim().slice(0, 300);
+  return scrubText(String(text || '').trim(), key).slice(0, 300);
 }
 function withDetail(text, detail) { return detail ? text + '：' + detail : text; }
-function classifyStatus(status, bodyText, name) {
-  const detail = detailOf(bodyText);
+function classifyStatus(status, bodyText, name, key) {
+  const detail = detailOf(bodyText, key);
   if (status === 401 || status === 403) return { code: 'auth', message: withDetail('API Key 无效或无权限，请在「AI 助手设置」中检查「' + name + '」', detail) };
   if (status === 404) return { code: 'not-found', message: withDetail('接口地址或模型名不存在，请检查 Base URL 和模型', detail) };
   if (status === 429) return { code: 'rate-limit', message: withDetail('请求过于频繁或额度不足', detail) };
@@ -99,11 +100,11 @@ module.exports = function createRunner(deps) {
     if (end.error) return Object.assign({ type: 'error' }, end.error);
     return end.data == null || end.data === '' ? { type: 'error', code: 'agent', message: EMPTY } : { type: 'result', data: end.data };
   }
-  async function readJson(response, proto) {
+  async function readJson(response, proto, key) {
     const text = await textOf(response);
     if (text.length > MAX_CHARS) return { type: 'error', code: 'too-large', message: '响应过大，已中止' };
     let json;
-    try { json = JSON.parse(text); } catch (e) { return { type: 'error', code: 'agent', message: '服务商返回的不是 JSON：' + text.slice(0, 200) }; }
+    try { json = JSON.parse(text); } catch (e) { return { type: 'error', code: 'agent', message: '服务商返回的不是 JSON：' + scrubText(text, key).slice(0, 200) }; }
     const out = proto.parseResponse(json);
     if (out.error) return Object.assign({ type: 'error' }, out.error);
     return out.data == null || out.data === '' ? { type: 'error', code: 'agent', message: EMPTY } : { type: 'result', data: out.data };
@@ -139,10 +140,10 @@ module.exports = function createRunner(deps) {
             progress('服务商不支持结构化输出，改用' + LEVEL_NAMES[levels[i + 1]] + '重试', true);
             continue;
           }
-          return Object.assign({ type: 'error' }, classifyStatus(response.status, body, provider.name));
+          return Object.assign({ type: 'error' }, classifyStatus(response.status, body, provider.name, options.key));
         }
         if (auto) levelCache.set(cacheKey, levels[i]);
-        return provider.params.stream && response.body ? readStream(response, proto, label, progress) : readJson(response, proto);
+        return provider.params.stream && response.body ? readStream(response, proto, label, progress) : readJson(response, proto, options.key);
       }
       return { type: 'error', code: 'agent', message: '服务商拒绝了所有输出格式' };
     }
@@ -166,7 +167,7 @@ module.exports = function createRunner(deps) {
         catch (e) { return controller.signal.aborted ? fail('timeout', '拉取模型列表超时') : failFrom(classifyNetwork(e, input.baseUrl)); }
         const text = await textOf(response);
         if (controller.signal.aborted) return fail('timeout', '拉取模型列表超时');
-        if (!response.ok) return failFrom(classifyStatus(response.status, text, input.name));
+        if (!response.ok) return failFrom(classifyStatus(response.status, text, input.name, input.key));
         let parsed;
         try { parsed = proto.parseModels(JSON.parse(text)); } catch (e) { return fail('agent', '模型列表格式无法识别'); }
         parsed.ids.forEach(function (id) { ids.push(id); });
@@ -190,11 +191,11 @@ module.exports = function createRunner(deps) {
       let response;
       try { response = await send(spec, controller.signal); }
       catch (e) { return controller.signal.aborted ? fail('timeout', '测试连接超时') : failFrom(classifyNetwork(e, input.baseUrl)); }
-      if (!response.ok) return failFrom(classifyStatus(response.status, await textOf(response), input.name));
-      const out = await readJson(response, proto);
+      if (!response.ok) return failFrom(classifyStatus(response.status, await textOf(response), input.name, input.key));
+      const out = await readJson(response, proto, input.key);
       if (controller.signal.aborted) return fail('timeout', '测试连接超时');
       if (out.type === 'error') return fail(out.code, out.message);
-      return { ok: true, latencyMs: now() - started, reply: (typeof out.data === 'string' ? out.data : JSON.stringify(out.data)).slice(0, 50) };
+      return { ok: true, latencyMs: now() - started, reply: scrubText(typeof out.data === 'string' ? out.data : JSON.stringify(out.data), input.key).slice(0, 50) };
     } finally { clearTimeout(timer); }
   }
 

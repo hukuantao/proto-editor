@@ -98,6 +98,29 @@ function hang() {
   assert.strictEqual(tested.reply, 'OK');
   assert.strictEqual((await s.handlers['ai-test-provider']('trusted', { providerId: id, draft, model: '' })).error, '请先拉取或手动添加一个模型');
 
+  // 已保存的 Key 只发往同一来源（协议 + 主机 + 端口）：同来源换路径照常带 Key；换来源又没填新 Key 时直接报错，不发请求。
+  fetchImpl = async () => new Response(JSON.stringify({ data: [{ id: 'a' }] }), { status: 200 });
+  const sameOrigin = Object.assign({}, draft, { baseUrl: 'https://api.example.com/other/path' });
+  assert.strictEqual((await s.handlers['ai-fetch-models']('trusted', { providerId: id, draft: sameOrigin })).ok, true);
+  assert.strictEqual(fetchCalls.at(-1).init.headers.Authorization, 'Bearer sk-secret-0001', '同来源使用已保存的 Key');
+  const ORIGIN_ERROR = { ok: false, code: 'invalid', error: 'Base URL 已更改，请重新填写 API Key' };
+  for (const baseUrl of ['https://evil.example.org/v1', 'https://api.example.com:8443/v1', 'http://api.example.com/v1']) {
+    const otherDraft = Object.assign({}, draft, { baseUrl });
+    const calledBefore = fetchCalls.length;
+    assert.deepStrictEqual(await s.handlers['ai-fetch-models']('trusted', { providerId: id, draft: otherDraft }), ORIGIN_ERROR, baseUrl);
+    assert.deepStrictEqual(await s.handlers['ai-test-provider']('trusted', { providerId: id, draft: otherDraft, model: 'm1' }), ORIGIN_ERROR, baseUrl);
+    assert.strictEqual(fetchCalls.length, calledBefore, '没有任何请求发出：' + baseUrl);
+  }
+  // 新输入的 Key 优先，可以发往新地址；没有已保存 Key 的服务商换地址不受限制。
+  await s.handlers['ai-fetch-models']('trusted', { providerId: id, draft: Object.assign({}, draft, { baseUrl: 'https://other.example.net/v1' }), apiKey: 'sk-typed-0009' });
+  assert.strictEqual(fetchCalls.at(-1).url.startsWith('https://other.example.net/'), true);
+  assert.strictEqual(fetchCalls.at(-1).init.headers.Authorization, 'Bearer sk-typed-0009');
+  const keyless = await s.handlers['ai-save-provider']('trusted', { provider: { name: 'Local', protocol: 'openai', baseUrl: 'http://localhost:11434/v1', models: [], params: {} } });
+  const callsBeforeLocal = fetchCalls.length;
+  assert.strictEqual((await s.handlers['ai-fetch-models']('trusted', { providerId: keyless.provider.id, draft: Object.assign({}, draft, { baseUrl: 'http://192.168.1.5:11434/v1' }) })).ok, true);
+  assert.strictEqual(fetchCalls.length, callsBeforeLocal + 1);
+  assert.strictEqual(fetchCalls.at(-1).init.headers.Authorization, undefined, '没有 Key 时不带 Authorization');
+
   // 删除服务商后无法再运行。
   assert.strictEqual((await s.handlers['ai-delete-provider']('trusted', { id })).ok, true);
   assert.strictEqual((await s.handlers['ai-run']('trusted', { target, mode: 'edit', prompt: 'x' })).code, 'agent');

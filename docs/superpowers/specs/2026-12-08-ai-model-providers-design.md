@@ -98,6 +98,7 @@ P1 只能调用本机已安装并登录的 Claude Code / Codex CLI，启动慢�
   - `safeStorage.isEncryptionAvailable()` 为真时，以 `encryptString` 加密后存 base64。
   - 否则 Key 只保存在内存（本次运行有效），保存结果带 `warning`，设置视图的 `keyStorage` 为 `'session'`。
   - Key 规则：去掉首尾空白后 1–1000 字，不含空白和控制字符。
+  - 留空保持不变：更新已有服务商时 `apiKey` 缺省表示沿用已保存的 Key；但 Base URL 的来源（协议 + 主机 + 端口）改变且未提供新 Key 时，保存会被拒绝并提示重新填写 Key，已保存的 Key 绝不会发往不同的来源（没有已保存 Key 的服务商不受此限）。
   - 解密失败（如换了 Windows 账户）视为无 Key，在服务商详情提示「已保存的 Key 无法解密，请重新填写」。
 - **脱敏视图**（`ai-get-settings` 返回）：每个服务商以 `hasKey`、`keyHint` 代替 `apiKey`。`keyHint` 在 Key 长度 ≥ 8 时为 `…` 加末 4 位，否则为「已保存」。
 
@@ -116,7 +117,7 @@ P1 只能调用本机已安装并登录的 Claude Code / Codex CLI，启动慢�
 | `ai-run` | `{ target, mode, prompt }`；`target` 见第 3 节。服务商与模型必须存在于设置中 |
 | `ai-detect`、`ai-cancel`、`ai-event`、`ai-confirm-pending`、`ai-confirm-privacy` | 不变（隐私提示文案见第 7 节） |
 
-`ai-fetch-models` / `ai-test-provider` 使用对话框里**尚未保存的草稿**，以便保存前验证。Key 取值顺序：参数里非空的 `apiKey` → `providerId` 对应的已保存 Key → 无。
+`ai-fetch-models` / `ai-test-provider` 使用对话框里**尚未保存的草稿**，以便保存前验证。Key 取值顺序：参数里非空的 `apiKey` → `providerId` 对应的已保存 Key → 无。已保存的 Key 只在草稿的 Base URL 与已保存的 Base URL 来源相同（协议 + 主机 + 端口）时才使用；来源不同且没有填写新 Key 时直接返回 `{ ok: false, code: 'invalid', error: 'Base URL 已更改，请重新填写 API Key' }`、不发任何请求，避免已保存的 Key 被发往不同的地址。
 
 ## 5. 调用细节
 

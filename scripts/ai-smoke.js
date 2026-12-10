@@ -30,5 +30,5 @@ function onEvent(event) {
   console.log('探测：', JSON.stringify(await handlers['ai-detect'](null)));
   const prompt = protocol.buildPrompt({ mode: 'edit', instruction: '把按钮改成 12px 圆角，文字改为「立即提交」',
     context: { title: '冒烟', selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>', styles: { 'border-radius': '0px' }, ancestors: ['body'] }], outline: ['button 「提交」'], cssVariables: {}, theme: null } });
-  console.log('启动：', JSON.stringify(await handlers['ai-run'](null, { agent, mode: 'edit', prompt })));
+  console.log('启动：', JSON.stringify(await handlers['ai-run'](null, { target: { type: 'cli', id: agent }, mode: 'edit', prompt })));
 })();
