@@ -182,6 +182,7 @@ const SHORTCUT_ACTIONS = [
   { action: 'mode-interact', label: '切换到交互模式（测试原型按钮）', default: 'CmdOrCtrl+I', description: '原型按钮恢复可点击' },
   { action: 'toggle-mode', label: '切换编辑 / 平移', default: 'CmdOrCtrl+E', description: '在编辑与平移之间切换' },
   { action: 'toggle-library', label: '显示 / 隐藏组件库', default: 'CmdOrCtrl+B', description: '收起或展开左侧组件库' },
+  { action: 'toggle-inspector', label: '显示 / 隐藏属性面板', default: 'CmdOrCtrl+Alt+B', description: '收起或展开右侧属性面板' },
   { action: 'delete', label: '删除所选元素', default: 'Delete', description: '删除当前选中的原型元素' },
   { action: 'cancel-place', label: '取消放置', default: 'Esc', description: '退出组件放置状态' },
   { action: 'help', label: '快捷键说明', default: 'F1', description: '打开快捷键速查' },
@@ -199,14 +200,22 @@ function defaultShortcuts() {
   return map;
 }
 
+// 版本升级后新增、且带默认键的动作；旧配置里没有它们时按“后分配”处理。
+var LATE_DEFAULT_ACTIONS = ['new', 'toggle-inspector'];
+
 // 只接受已知动作、合法组合；重复绑定时靠前的动作保留，后者回退默认值（默认值也冲突则禁用）。
 function normalizeShortcutMap(map) {
   var result = defaultShortcuts();
   var used = {};
   if (!map || typeof map !== 'object') return result;
-  // 旧配置先分配已有绑定，再尝试启用新建默认键。
-  var newDefault = Object.prototype.hasOwnProperty.call(map, 'new') ? '' : result.new;
-  if (newDefault) result.new = '';
+  // 旧配置缺少后加的动作时，先分配已有绑定，最后才尝试启用这些动作的默认键，
+  // 避免用户已占用的组合（如 Ctrl+Alt+B）被新默认键挤掉。
+  var lateDefaults = {};
+  LATE_DEFAULT_ACTIONS.forEach(function (action) {
+    if (Object.prototype.hasOwnProperty.call(map, action) || !result[action]) return;
+    lateDefaults[action] = result[action];
+    result[action] = '';
+  });
   SHORTCUT_ACTIONS.forEach(function (d) {
     var n = PE_SHORTCUTS.normalize(result[d.action]);
     if (n && !used[n]) used[n] = d.action;
@@ -229,7 +238,10 @@ function normalizeShortcutMap(map) {
     result[d.action] = value;
     if (n && !used[n]) used[n] = d.action;
   });
-  if (newDefault && !used[PE_SHORTCUTS.normalize(newDefault)]) result.new = newDefault;
+  Object.keys(lateDefaults).forEach(function (action) {
+    var n = PE_SHORTCUTS.normalize(lateDefaults[action]);
+    if (n && !used[n]) { result[action] = lateDefaults[action]; used[n] = action; }
+  });
   return result;
 }
 
@@ -403,7 +415,8 @@ function menuTemplate(map, suppress) {
         item('切换到交互模式（测试原型按钮）', 'mode-interact', 'CmdOrCtrl+I'),
         item('切换编辑 / 平移', 'toggle-mode', 'CmdOrCtrl+E'),
         sep(),
-        item('显示 / 隐藏组件库', 'toggle-library', 'CmdOrCtrl+B')
+        item('显示 / 隐藏组件库', 'toggle-library', 'CmdOrCtrl+B'),
+        item('显示 / 隐藏属性面板', 'toggle-inspector', 'CmdOrCtrl+Alt+B')
       ]
     },
     {

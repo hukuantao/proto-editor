@@ -133,10 +133,12 @@ input::file-selector-button {
 .lib-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
 .lib-head h3 { margin: 0; }
 .collapse-btn { min-height: 27px; min-width: 27px; padding: 0 6px; font-size: 17px; line-height: 1; }
-.library.collapsed { width: 43px; padding: 14px 6px; overflow: hidden; scrollbar-gutter: auto; }
-.library.collapsed > :not(.lib-head), .library.collapsed h3 { display: none; }
-.library.collapsed .lib-head { justify-content: center; }
-.library.collapsed::after {
+/* 左右面板收起后都保留 43px 窄条，只显示展开按钮和竖排标题。 */
+.library.collapsed, .inspector.collapsed { width: 43px; padding: 14px 6px; overflow: hidden; scrollbar-gutter: auto; }
+.library.collapsed > :not(.lib-head), .inspector.collapsed > :not(.lib-head),
+.library.collapsed h3, .inspector.collapsed h3 { display: none !important; }
+.library.collapsed .lib-head, .inspector.collapsed .lib-head { justify-content: center; }
+.library.collapsed::after, .inspector.collapsed::after {
   content: "组件库";
   display: block;
   margin: 14px auto 0;
@@ -145,6 +147,7 @@ input::file-selector-button {
   font-size: 11px;
   color: var(--muted);
 }
+.inspector.collapsed::after { content: "属性面板"; }
 .hint { margin: 0 0 9px; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .component-search, #layers-search { margin-bottom: 8px; }
 .component-list { display: grid; gap: 5px; }
