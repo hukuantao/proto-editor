@@ -7,6 +7,13 @@
 
   function create(options) {
     var doc = options.document, win = doc.defaultView, dialog = null, previousFocus = null;
+    /* 用 icons.js 的关闭图标填充按钮；图标不可用时退回文字 ×，保证按钮始终可点。 */
+    function paintClose(button) {
+      button.replaceChildren();
+      if (win && win.PEIcons) button.appendChild(win.PEIcons.create('close', { size: 14 }));
+      else button.textContent = '\u00d7';
+      return button;
+    }
     var toastRegion = doc.createElement('div');
     toastRegion.className = 'pe-toast-region';
     toastRegion.setAttribute('aria-label', '操作提示');
@@ -17,10 +24,13 @@
       var style = doc.createElement('style');
       style.id = 'pe-feedback-style';
       style.textContent = '.pe-toast-region{position:fixed;right:16px;bottom:40px;z-index:10000;display:flex;flex-direction:column;gap:8px;max-width:min(400px,calc(100vw - 32px));pointer-events:none}' +
-        '.pe-toast{pointer-events:auto;display:flex;align-items:flex-start;gap:12px;padding:10px 12px;border:1px solid #9ebfc0;border-radius:8px;background:#f4fffc;color:#183d3c;box-shadow:0 4px 18px #102b3033;font:13px/1.45 sans-serif;overflow-wrap:anywhere}' +
-        '.pe-toast-error{background:#fff1f0;border-color:#dc9996;color:#8b2925}.pe-toast span{flex:1;min-width:0}.pe-toast button,.pe-help-close{border:0;background:transparent;color:inherit;font-size:19px;line-height:1;cursor:pointer;padding:0 2px}' +
-        '.pe-help-mask{position:fixed;inset:0;z-index:10001;display:grid;place-items:center;padding:16px;background:#14252ec2}' +
-        '.pe-help-dialog{width:min(640px,100%);max-height:min(84vh,710px);display:flex;flex-direction:column;overflow:hidden;border:1px solid #b9cccd;border-radius:13px;background:#fff;color:#263c42;box-shadow:0 20px 50px #0b222859;font:13px/1.5 sans-serif}' +
+        '.pe-toast{pointer-events:auto;position:relative;display:flex;align-items:center;gap:12px;padding:11px 12px 11px 15px;border:1px solid #a9d8cc;border-radius:10px;background:#f6fdfb;color:#163b37;box-shadow:0 10px 28px #102b3026;font:13px/1.5 sans-serif;overflow-wrap:anywhere}' +
+        '.pe-toast:before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:#0d8a79}' +
+        '.pe-toast-error{background:#fff6f5;border-color:#e8b3ae;color:#8b2925}.pe-toast-error:before{background:#c4423a}' +
+        '.pe-toast span{flex:1;min-width:0}.pe-toast button,.pe-help-close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex:none;border:0;border-radius:6px;background:transparent;color:inherit;line-height:0;cursor:pointer;padding:0;opacity:.7}' +
+        '.pe-toast button:hover,.pe-help-close:hover{background:#0000000f;opacity:1}' +
+        '.pe-help-mask{position:fixed;inset:0;z-index:10001;display:grid;place-items:center;padding:16px;background:#12222bba;backdrop-filter:blur(2px)}' +
+        '.pe-help-dialog{width:min(640px,100%);max-height:min(84vh,710px);display:flex;flex-direction:column;overflow:hidden;border:1px solid #b9cccd;border-radius:14px;background:#fff;color:#263c42;box-shadow:0 24px 60px #0b22284d,0 0 0 1px #ffffff80 inset;font:13px/1.5 sans-serif}' +
         '.pe-help-header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #d4e0e1}.pe-help-header h2{margin:0;font-size:17px}' +
         '.pe-help-content{overflow:auto;min-height:0;padding:8px 16px 16px}.pe-help-group h3{margin:12px 0 5px;font-size:13px;color:#10695e}.pe-help-row{display:flex;justify-content:space-between;gap:16px;padding:5px 0;border-bottom:1px solid #edf2f2}.pe-help-row kbd{flex:none;border-radius:4px;padding:1px 5px;background:#e8f3f1;font:12px monospace;color:#155e54}.pe-help-row span{min-width:0;overflow-wrap:anywhere}';
       (doc.head || doc.documentElement).appendChild(style);
@@ -32,7 +42,7 @@
       item.className = 'pe-toast' + (isError ? ' pe-toast-error' : '');
       item.setAttribute('role', isError ? 'alert' : 'status');
       text.textContent = String(message == null ? '' : message);
-      close.type = 'button'; close.textContent = '×'; close.setAttribute('aria-label', '关闭提示');
+      close.type = 'button'; paintClose(close); close.setAttribute('aria-label', '关闭提示');
       item.appendChild(text); item.appendChild(close); toastRegion.appendChild(item);
       var timer = null;
       function dismiss() { if (timer != null) win.clearTimeout(timer); item.remove(); }
@@ -70,7 +80,7 @@
       var header = doc.createElement('header'); header.className = 'pe-help-header';
       var title = doc.createElement('h2'); title.textContent = '快捷键速查';
       var close = doc.createElement('button'); close.type = 'button'; close.className = 'pe-help-close';
-      close.textContent = '×'; close.setAttribute('aria-label', '关闭快捷键速查'); close.addEventListener('click', closeHelp);
+      paintClose(close); close.setAttribute('aria-label', '关闭快捷键速查'); close.addEventListener('click', closeHelp);
       header.appendChild(title); header.appendChild(close); panel.appendChild(header);
       var content = doc.createElement('div'); content.className = 'pe-help-content';
       var groups = { '文件': [], '编辑': [], '视图': [], '其他': [] };

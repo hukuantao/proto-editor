@@ -22,8 +22,12 @@
       else state[selector] = next;
       persist(); options.send({ cmd: 'layers-state', state: state }); render();
     }
-    function action(label, title, fn) {
-      var button = doc.createElement('button'); button.type = 'button'; button.textContent = label; button.title = title; button.setAttribute('aria-label', title);
+    /* 图标按钮：label 为文字标签，icon 为 icons.js 图标名（缺省时按文字渲染）。 */
+    function action(label, title, fn, icon) {
+      var button = doc.createElement('button'); button.type = 'button'; button.title = title; button.setAttribute('aria-label', title);
+      var icons = win && win.PEIcons;
+      if (icon && icons) { button.classList.add('layer-icon-action'); button.appendChild(icons.create(icon, { size: 14, weight: 1.7 })); }
+      else button.textContent = label;
       button.addEventListener('click', function (e) { e.stopPropagation(); fn(); });
       return button;
     }
@@ -36,7 +40,7 @@
         var row = doc.createElement('div'); row.className = 'layer-group-row';
         var selectGroup = action(group.name + ' (' + group.members.length + ')' + (group.invalid ? ' · 已失效' : ''), '选择分组：' + group.name, function () { options.selectGroup(group.id); });
         selectGroup.className = 'layer-group-name'; row.appendChild(selectGroup);
-        row.appendChild(action('✎', '重命名分组', function () {
+        row.appendChild(action('重命名', '重命名分组', function () {
           var name = win.prompt('请输入分组名称：', group.name);
           if (name === null || !name.trim()) return;
           groups = groups.map(function (g) { return g.id === group.id ? Object.assign({}, g, { name: name.trim().slice(0, 120) }) : g; });
@@ -55,14 +59,14 @@
         var row = doc.createElement('div'); row.className = 'layer-row' + (selected === item.selector || item.selected ? ' selected' : ''); row.setAttribute('role', 'treeitem'); row.setAttribute('aria-level', String(item.depth + 1));
         var name = doc.createElement('button'); name.type = 'button'; name.className = 'layer-name'; name.style.paddingLeft = (5 + Math.min(item.depth, 7) * 9) + 'px'; name.textContent = label; name.title = item.selector;
         name.addEventListener('click', function () { options.select(item.selector); }); row.appendChild(name);
-        row.appendChild(action('✎', '重命名图层（仅编辑器）', function () {
+        row.appendChild(action('重命名', '重命名图层（仅编辑器）', function () {
           var value = win.prompt('请输入图层名称，留空恢复默认名称：', data.name || '');
           if (value !== null) update(item.selector, { name: value.trim().slice(0, 120) });
         }));
-        row.appendChild(action(data.locked ? '🔒' : '🔓', data.locked ? '解锁图层' : '锁定图层', function () { update(item.selector, { locked: !data.locked }); }));
-        row.appendChild(action(data.hidden ? '○' : '●', data.hidden ? '显示图层' : '在编辑画布隐藏图层', function () { update(item.selector, { hidden: !data.hidden }); }));
-        row.appendChild(action('↑', '向上移动一层', function () { options.move(item.selector, 'up'); }));
-        row.appendChild(action('↓', '向下移动一层', function () { options.move(item.selector, 'down'); }));
+        row.appendChild(action(data.locked ? '解锁' : '锁定', data.locked ? '解锁图层' : '锁定图层', function () { update(item.selector, { locked: !data.locked }); }, data.locked ? 'unlock' : 'lock'));
+        row.appendChild(action(data.hidden ? '显示' : '隐藏', data.hidden ? '显示图层' : '在编辑画布隐藏图层', function () { update(item.selector, { hidden: !data.hidden }); }, data.hidden ? 'eyeOff' : 'eye'));
+        row.appendChild(action('上移', '向上移动一层', function () { options.move(item.selector, 'up'); }, 'arrowUp'));
+        row.appendChild(action('下移', '向下移动一层', function () { options.move(item.selector, 'down'); }, 'arrowDown'));
         fragment.appendChild(row);
       });
       list.replaceChildren(fragment);

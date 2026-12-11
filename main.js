@@ -115,6 +115,8 @@ function createWindow() {
     minWidth: 1200,
     minHeight: 720,
     title: '高保真原型可视化编辑器',
+    // 窗口与任务栏图标取自生成的品牌图标，开发与打包运行时路径不同。
+    icon: path.join(__dirname, 'src', 'assets', 'icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

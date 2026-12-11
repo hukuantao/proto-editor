@@ -22,13 +22,15 @@
     "files": ["main.js", "preload.js", "page-service.js", "custom-components.js", "recovery-service.js", "ai-service.js", "ai-settings.js", "ai-sessions.js", "ai-adapters/**/*", "ai-providers/**/*", "src/**/*"],
     "win": {
       "artifactName": "ProtoEditor-Setup-${version}-${arch}.${ext}",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "icon": "src/assets/icon.ico"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "installerLanguages": ["zh_CN"],
-      "shortcutName": "原型编辑器"
+      "shortcutName": "原型编辑器",
+      "installerIcon": "src/assets/icon.ico"
     }
   },
   "devDependencies": {

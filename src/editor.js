@@ -236,16 +236,17 @@
     { name: '单选框', html: '<input data-pe-kind="choice" type="radio" style="width:16px;height:16px;">' }
   ];
   if (Array.isArray(window.PEExtraComponents)) COMPONENTS = COMPONENTS.concat(window.PEExtraComponents);
+  // 第二个字段为 icons.js 中的图标名，组件库按它渲染 SVG 缩略图。
   var COMPONENT_CATEGORIES = {
-    '主按钮': ['基础', '▣'], '次按钮': ['基础', '□'], '文本段落': ['基础', 'T'],
-    '标题': ['基础', 'H'], '分割线': ['基础', '—'], '标签徽标': ['基础', '◈'],
-    '输入框': ['表单', '▤'], '信息卡片': ['容器与内容', '▧'],
-    '提示条': ['容器与内容', 'ⓘ'], '图片占位': ['容器与内容', '▱'],
-    '矩形': ['图形', '▭'], '圆角矩形': ['图形', '▢'], '椭圆': ['图形', '◯'],
-    '下拉框': ['表单', '▾'], '多行输入': ['表单', '▤'], '复选框': ['表单', '☑'], '单选框': ['表单', '◉']
+    '主按钮': ['基础', 'button'], '次按钮': ['基础', 'buttonGhost'], '文本段落': ['基础', 'paragraph'],
+    '标题': ['基础', 'heading'], '分割线': ['基础', 'divider'], '标签徽标': ['基础', 'badge'],
+    '输入框': ['表单', 'input'], '信息卡片': ['容器与内容', 'card'],
+    '提示条': ['容器与内容', 'alert'], '图片占位': ['容器与内容', 'picture'],
+    '矩形': ['图形', 'square'], '圆角矩形': ['图形', 'roundedSquare'], '椭圆': ['图形', 'circle'],
+    '下拉框': ['表单', 'select'], '多行输入': ['表单', 'textarea'], '复选框': ['表单', 'checkbox'], '单选框': ['表单', 'radio']
   };
   COMPONENTS.forEach(function (c) {
-    var meta = COMPONENT_CATEGORIES[c.name] || [c.category || '其他', c.icon || '◇'];
+    var meta = COMPONENT_CATEGORIES[c.name] || [c.category || '其他', c.icon || 'circle'];
     c.category = meta[0]; c.icon = meta[1];
   });
   // 主题色偏好只影响新插入的内置组件，不写入原型设置。

@@ -51,7 +51,10 @@
     var dialog = el('section', 'modal ai-settings-dialog');
     dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-labelledby', 'ai-settings-title');
     var title = el('h2', '', 'AI 助手设置'); title.id = 'ai-settings-title';
-    var closeButton = button('ai-settings-close', '×'); closeButton.setAttribute('aria-label', '关闭');
+    var closeButton = button('ai-settings-close', '', 'icon-btn'); closeButton.setAttribute('aria-label', '关闭');
+    // 关闭按钮优先用 icons.js 的 SVG，图标脚本缺失时退回文字 ×。
+    if (doc.defaultView && doc.defaultView.PEIcons) closeButton.appendChild(doc.defaultView.PEIcons.create('close', { size: 15 }));
+    else closeButton.textContent = '\u00d7';
     var head = el('header', 'modal-head'); head.append(title, closeButton);
     var message = el('p', 'modal-msg'); message.id = 'ai-settings-msg'; message.hidden = true;
 

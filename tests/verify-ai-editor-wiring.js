@@ -7,7 +7,8 @@ assert.match(html, /<button id="inspector-tab-ai"[^>]*aria-controls="inspector-a
 assert.match(html, /<div id="inspector-ai" role="tabpanel" aria-labelledby="inspector-tab-ai" hidden><\/div>\s*<\/aside>/);
 assert.match(html, /<div id="ai-quick" class="ai-quick" hidden><\/div>/);
 assert.match(html, /class="toolbar-group file-actions"[^>]*>\s*<button id="btn-new"[^>]*title="新建原型（Ctrl\+N）"/);
-assert.match(html, /id="canvas-empty"[\s\S]*?<button id="btn-new-canvas"[^>]*>新建空白原型<\/button>/);
+// 空状态按钮前置了 SVG 图标，因此允许按钮内先出现图标占位元素再出现文案。
+assert.match(html, /id="canvas-empty"[\s\S]*?<button id="btn-new-canvas"[^>]*>[\s\S]*?新建空白原型<\/button>/);
 const order = ['ai-protocol.js', 'ai-targets.js', 'ai-presets.js', 'ai-settings-dialog.js', 'ai-panel.js', 'editor.js'].map(name => html.indexOf('<script src="' + name + '"></script>'));
 assert.ok(order.every((v, i) => v > 0 && (i === 0 || order[i - 1] < v)), 'AI 脚本按顺序在 editor.js 之前加载');
 assert.match(html, /<div id="ai-settings-mask" class="modal-mask" hidden><\/div>/);

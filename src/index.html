@@ -9,48 +9,56 @@
 </head>
 <body>
 <header class="toolbar">
-  <div class="brand"><span class="logo" aria-hidden="true"></span><span>原型编辑器</span></div>
+  <div class="brand"><img class="logo" src="assets/logo.png" width="32" height="32" alt=""><span class="brand-name">原型编辑器</span></div>
   <div class="toolbar-group file-actions" role="group" aria-label="文件操作">
-    <button id="btn-new" type="button" title="新建原型（Ctrl+N）" aria-label="新建原型"><span class="tool-symbol" aria-hidden="true">＋</span></button>
-    <button id="btn-open" type="button"><span class="tool-symbol folder-symbol" aria-hidden="true"></span>打开原型</button>
-    <button id="btn-refresh" type="button" title="重新读取磁盘上的原型"><span class="tool-symbol" aria-hidden="true">↻</span>刷新</button>
+    <button id="btn-new" type="button" class="icon-btn" title="新建原型（Ctrl+N）" aria-label="新建原型"><span data-pe-icon="plus"></span></button>
+    <button id="btn-open" type="button"><span class="tool-symbol" aria-hidden="true" data-pe-icon="folder"></span>打开原型</button>
+    <button id="btn-refresh" type="button" title="重新读取磁盘上的原型"><span class="tool-symbol" aria-hidden="true" data-pe-icon="refresh"></span>刷新</button>
     <button id="btn-save" type="button" class="primary">保存并覆盖</button>
   </div>
   <div class="toolbar-group history-actions" role="group" aria-label="编辑历史">
-    <button id="btn-undo" type="button" title="撤销 Ctrl+Z"><span class="tool-symbol" aria-hidden="true">↶</span>撤销</button>
-    <button id="btn-redo" type="button" title="重做 Ctrl+Y"><span class="tool-symbol" aria-hidden="true">↷</span>重做</button>
+    <button id="btn-undo" type="button" title="撤销 Ctrl+Z"><span class="tool-symbol" aria-hidden="true" data-pe-icon="undo"></span>撤销</button>
+    <button id="btn-redo" type="button" title="重做 Ctrl+Y"><span class="tool-symbol" aria-hidden="true" data-pe-icon="redo"></span>重做</button>
   </div>
   <div class="toolbar-group preview-actions" role="group" aria-label="浏览器预览">
-    <button id="btn-preview" type="button" title="用浏览器打开原型，测试真实页面交互（Ctrl+P）"><span class="tool-symbol" aria-hidden="true">↗</span>预览</button>
+    <button id="btn-preview" type="button" title="用浏览器打开原型，测试真实页面交互（Ctrl+P）"><span class="tool-symbol" aria-hidden="true" data-pe-icon="external"></span>预览</button>
     <button id="btn-return-preview" type="button" hidden title="返回正在编辑的原型">返回原预览</button>
-    <button id="btn-pick-browser" type="button" title="指定预览浏览器（Ctrl+Shift+P）">浏览器…</button>
+    <button id="btn-pick-browser" type="button" title="指定预览浏览器（Ctrl+Shift+P）"><span class="tool-symbol" aria-hidden="true" data-pe-icon="browser"></span>浏览器…</button>
   </div>
 </header>
 <main class="workspace">
   <aside class="library" id="library">
     <div class="lib-head">
-      <h3>组件库</h3>
+      <h3><span class="lib-title-icon" aria-hidden="true" data-pe-icon="tabs" data-pe-icon-size="15"></span>组件库</h3>
       <button id="btn-collapse-library" type="button" class="collapse-btn" aria-label="收起组件库" aria-controls="library" aria-expanded="true" title="收起组件库（Ctrl+B）">‹</button>
     </div>
     <div class="sidebar-tabs" role="tablist" aria-label="左侧面板">
       <button id="sidebar-tab-components" type="button" role="tab" aria-controls="sidebar-components" aria-selected="true">组件</button>
       <button id="sidebar-tab-layers" type="button" role="tab" aria-controls="layers-panel" aria-selected="false">图层</button>
-      <button id="sidebar-tab-history" type="button" role="tab" aria-controls="change-history" aria-selected="false">修改记录</button>
+      <button id="sidebar-tab-history" type="button" role="tab" aria-controls="change-history" aria-selected="false" title="修改记录">记录</button>
       <button id="sidebar-tab-pages" type="button" role="tab" aria-controls="pages-panel" aria-selected="false">页面</button>
     </div>
     <div id="sidebar-components" role="tabpanel" aria-labelledby="sidebar-tab-components">
       <p class="hint">拖动组件到画布，或点击组件后在原型中放置。</p>
-      <label class="placement-option"><input id="placement-free" type="checkbox"> 自由定位</label>
-      <label class="placement-option"><input id="theme-use-prototype" type="checkbox"> 使用原型主色</label>
-      <input id="component-search" class="component-search" type="search" placeholder="搜索组件" aria-label="搜索组件">
+      <div class="placement-switches">
+        <label class="placement-option"><input id="placement-free" type="checkbox"> 自由定位</label>
+        <label class="placement-option"><input id="theme-use-prototype" type="checkbox"> 使用原型主色</label>
+      </div>
+      <div class="search-field">
+        <span class="search-field-icon" aria-hidden="true" data-pe-icon="search" data-pe-icon-size="14"></span>
+        <input id="component-search" class="component-search" type="search" placeholder="搜索组件" aria-label="搜索组件">
+      </div>
       <div class="lib-foot"><button id="btn-cancel-place" hidden>取消放置</button></div>
-      <p class="hint">我的组件样式来自当前原型，放入其他原型时可能需要调整。</p>
+      <p class="hint hint-divider">我的组件样式来自当前原型，放入其他原型时可能需要调整。</p>
       <div class="component-list" id="component-list"></div>
     </div>
     <div class="layers-panel" id="layers-panel" role="tabpanel" aria-labelledby="sidebar-tab-layers" hidden>
       <p>名称、锁定和隐藏仅用于编辑，不改变原型页面。</p>
-      <input id="layers-search" type="search" placeholder="搜索图层" aria-label="搜索图层">
-      <div class="layers-actions"><button type="button" id="layers-group-create">所选成组</button><button type="button" id="layers-refresh">刷新图层</button></div>
+      <div class="search-field">
+        <span class="search-field-icon" aria-hidden="true" data-pe-icon="search" data-pe-icon-size="14"></span>
+        <input id="layers-search" type="search" placeholder="搜索图层" aria-label="搜索图层">
+      </div>
+      <div class="layers-actions"><button type="button" id="layers-group-create"><span class="tool-symbol" aria-hidden="true" data-pe-icon="layers"></span>所选成组</button><button type="button" id="layers-refresh"><span class="tool-symbol" aria-hidden="true" data-pe-icon="refresh"></span>刷新图层</button></div>
       <div id="layers-groups" class="layers-groups" aria-label="元件分组"></div>
       <div id="layers-list" class="layers-list" role="tree" aria-label="元件结构树"></div>
     </div>
@@ -65,14 +73,14 @@
         <span id="document-dirty" class="document-dirty" title="有未保存的修改" aria-label="有未保存的修改" hidden></span>
       </div>
       <div class="mode-switch" role="group" aria-label="鼠标模式">
-        <button id="btn-mode-edit" type="button" class="mode active" aria-pressed="true" title="编辑模式：点击选中元素（Ctrl+E 切换）">编辑</button>
-        <button id="btn-mode-pan" type="button" class="mode" aria-pressed="false" title="平移模式：拖拽移动画布（Ctrl+E 切换）">平移</button>
-        <button id="btn-mode-interact" type="button" class="mode" aria-pressed="false" title="交互模式：原型按钮可正常点击（Ctrl+I 切换）">交互</button>
+        <button id="btn-mode-edit" type="button" class="mode active" aria-pressed="true" title="编辑模式：点击选中元素（Ctrl+E 切换）"><span class="tool-symbol" aria-hidden="true" data-pe-icon="cursor" data-pe-icon-size="14"></span>编辑</button>
+        <button id="btn-mode-pan" type="button" class="mode" aria-pressed="false" title="平移模式：拖拽移动画布（Ctrl+E 切换）"><span class="tool-symbol" aria-hidden="true" data-pe-icon="fit" data-pe-icon-size="14"></span>平移</button>
+        <button id="btn-mode-interact" type="button" class="mode" aria-pressed="false" title="交互模式：原型按钮可正常点击（Ctrl+I 切换）"><span class="tool-symbol" aria-hidden="true" data-pe-icon="external" data-pe-icon-size="14"></span>交互</button>
       </div>
       <div class="artboard-controls" role="group" aria-label="画板尺寸">
-        <label for="artboard-size">画板</label>
-        <select id="artboard-size" aria-label="画板尺寸">
-          <option value="free">适应窗口（自由尺寸）</option>
+        <span class="artboard-caption" aria-hidden="true">画板</span>
+        <select id="artboard-size" aria-label="画板尺寸" title="画板尺寸">
+          <option value="free">自由画布</option>
           <option value="1920x1080">1920 × 1080</option>
           <option value="1440x900">1440 × 900</option>
           <option value="1366x768">1366 × 768</option>
@@ -80,29 +88,29 @@
           <option value="375x812">375 × 812（手机）</option>
           <option value="custom">自定义</option>
         </select>
-        <label id="artboard-custom" hidden>
+        <label id="artboard-custom" class="artboard-custom" hidden>
           <input id="artboard-width" type="number" min="1" max="16384" step="1" value="1920" aria-label="画板宽度">
-          ×
+          <span class="artboard-times" aria-hidden="true">×</span>
           <input id="artboard-height" type="number" min="1" max="16384" step="1" value="1080" aria-label="画板高度">
         </label>
       </div>
       <div class="zoom-controls" role="group" aria-label="画布缩放">
-        <button id="btn-zoom-out" type="button" aria-label="缩小画布">−</button>
+        <button id="btn-zoom-out" type="button" aria-label="缩小画布"><span data-pe-icon="minus" data-pe-icon-size="14"></span></button>
         <button id="btn-zoom-reset" type="button" aria-label="重置画布缩放">100%</button>
-        <button id="btn-zoom-in" type="button" aria-label="放大画布">＋</button>
-        <button id="btn-zoom-fit" type="button" title="将固定画板完整放入可视区">适应窗口</button>
+        <button id="btn-zoom-in" type="button" aria-label="放大画布"><span data-pe-icon="plus" data-pe-icon-size="14"></span></button>
+        <button id="btn-zoom-fit" type="button" title="将固定画板完整放入可视区"><span class="tool-symbol" aria-hidden="true" data-pe-icon="fit" data-pe-icon-size="14"></span>适应窗口</button>
       </div>
       <div class="guide-toolbar" role="group" aria-label="辅助线与吸附">
-        <button id="guide-visibility-toggle" type="button" class="icon-btn" aria-label="切换辅助线" aria-pressed="true" title="隐藏辅助线">▤</button>
+        <button id="guide-visibility-toggle" type="button" class="icon-btn" aria-label="切换辅助线" aria-pressed="true" title="隐藏辅助线"><span data-pe-icon="grid" data-pe-icon-size="15"></span></button>
         <details id="guide-menu" class="guide-menu">
-          <summary id="guide-menu-toggle" aria-label="辅助线与吸附设置" title="辅助线与吸附设置">⌄</summary>
+          <summary id="guide-menu-toggle" aria-label="辅助线与吸附设置" title="辅助线与吸附设置"><span data-pe-icon="chevronDown" data-pe-icon-size="14"></span></summary>
           <div class="guide-menu-content">
             <label><input id="guide-visible" type="checkbox" checked> 显示辅助线</label>
             <label><input id="snap-enabled" type="checkbox" checked> 对齐吸附</label>
             <label><input id="layout-show-grid" type="checkbox"> 显示网格（不吸附）</label>
             <label><input id="layout-show-ruler" type="checkbox"> 显示标尺</label>
             <label><input id="layout-show-distance" type="checkbox" checked> 拖动距离提示</label>
-            <div class="guide-buttons"><button id="btn-guide-horizontal" type="button">＋横向线</button><button id="btn-guide-vertical" type="button">＋纵向线</button><button id="btn-guide-clear" type="button">清空</button></div>
+            <div class="guide-buttons"><button id="btn-guide-horizontal" type="button"><span class="tool-symbol" aria-hidden="true" data-pe-icon="plus" data-pe-icon-size="13"></span>横向线</button><button id="btn-guide-vertical" type="button"><span class="tool-symbol" aria-hidden="true" data-pe-icon="plus" data-pe-icon-size="13"></span>纵向线</button><button id="btn-guide-clear" type="button">清空</button></div>
           </div>
         </details>
       </div>
@@ -112,13 +120,13 @@
     <!-- webview 由 editor.js 动态创建。 -->
     <div class="canvas" id="canvas">
       <div class="canvas-empty" id="canvas-empty">
-        <div class="canvas-illustration" aria-hidden="true"><span class="wire-window"><i></i><i></i><i></i></span><span class="wire-selection"></span></div>
+        <div class="canvas-illustration" aria-hidden="true"><img class="empty-art" src="assets/empty-canvas.png" alt="" width="520" height="250" draggable="false"></div>
         <h2>打开或新建 HTML 原型</h2>
         <p>在画布中选择元件，调整布局、样式和交互。</p>
         <div class="canvas-empty-actions">
-          <button id="btn-open-canvas" type="button" class="primary"><span class="tool-symbol folder-symbol" aria-hidden="true"></span>打开原型</button>
-          <button id="btn-new-canvas" type="button">新建空白原型</button>
-          <button id="btn-ai-create-canvas" type="button">用 AI 新建原型</button>
+          <button id="btn-open-canvas" type="button" class="primary"><span class="tool-symbol" aria-hidden="true" data-pe-icon="folder"></span>打开原型</button>
+          <button id="btn-new-canvas" type="button"><span class="tool-symbol" aria-hidden="true" data-pe-icon="plus"></span>新建空白原型</button>
+          <button id="btn-ai-create-canvas" type="button"><span class="tool-symbol" aria-hidden="true" data-pe-icon="heading"></span>用 AI 新建原型</button>
         </div>
       </div>
     </div>
@@ -126,7 +134,7 @@
   </section>
   <aside class="inspector" id="inspector">
     <div class="lib-head">
-      <h3>属性面板</h3>
+      <h3><span class="lib-title-icon" aria-hidden="true" data-pe-icon="panelRight" data-pe-icon-size="15"></span>属性面板</h3>
       <button id="btn-collapse-inspector" type="button" class="collapse-btn" aria-label="收起属性面板" aria-controls="inspector" aria-expanded="true" title="收起属性面板（Ctrl+Alt+B）">›</button>
     </div>
     <div class="inspector-tabs" role="tablist" aria-label="属性类别">
@@ -154,10 +162,10 @@
       <details class="inspector-section" data-inspector-section="alignment" open>
         <summary>对齐</summary>
         <div class="alignment-icons" role="group" aria-label="对齐与分布" title="单选对齐画布；多选按选区对齐。等距至少选择三个元件，等宽高以最后选中元件为准。">
-          <button type="button" data-pe-align="left" title="左对齐" aria-label="左对齐">⇤</button><button type="button" data-pe-align="center" title="水平居中" aria-label="水平居中">↔</button><button type="button" data-pe-align="right" title="右对齐" aria-label="右对齐">⇥</button>
-          <button type="button" data-pe-align="top" title="顶部对齐" aria-label="顶部对齐">⇡</button><button type="button" data-pe-align="middle" title="垂直居中" aria-label="垂直居中">↕</button><button type="button" data-pe-align="bottom" title="底部对齐" aria-label="底部对齐">⇣</button>
-          <button type="button" data-pe-layout="distribute-horizontal" title="三个以上元件水平等距分布" aria-label="水平等距">⋯</button><button type="button" data-pe-layout="distribute-vertical" title="三个以上元件垂直等距分布" aria-label="垂直等距">⋮</button>
-          <button type="button" data-pe-layout="same-width" title="以最后选中的元件为基准统一宽度" aria-label="等宽">⬌</button><button type="button" data-pe-layout="same-height" title="以最后选中的元件为基准统一高度" aria-label="等高">⬍</button>
+          <button type="button" data-pe-align="left" title="左对齐" aria-label="左对齐"><span data-pe-icon="alignLeft" data-pe-icon-size="15"></span></button><button type="button" data-pe-align="center" title="水平居中" aria-label="水平居中"><span data-pe-icon="alignCenterH" data-pe-icon-size="15"></span></button><button type="button" data-pe-align="right" title="右对齐" aria-label="右对齐"><span data-pe-icon="alignRight" data-pe-icon-size="15"></span></button>
+          <button type="button" data-pe-align="top" title="顶部对齐" aria-label="顶部对齐"><span data-pe-icon="alignTop" data-pe-icon-size="15"></span></button><button type="button" data-pe-align="middle" title="垂直居中" aria-label="垂直居中"><span data-pe-icon="alignMiddleV" data-pe-icon-size="15"></span></button><button type="button" data-pe-align="bottom" title="底部对齐" aria-label="底部对齐"><span data-pe-icon="alignBottom" data-pe-icon-size="15"></span></button>
+          <button type="button" data-pe-layout="distribute-horizontal" title="三个以上元件水平等距分布" aria-label="水平等距"><span data-pe-icon="distributeH" data-pe-icon-size="15"></span></button><button type="button" data-pe-layout="distribute-vertical" title="三个以上元件垂直等距分布" aria-label="垂直等距"><span data-pe-icon="distributeV" data-pe-icon-size="15"></span></button>
+          <button type="button" data-pe-layout="same-width" title="以最后选中的元件为基准统一宽度" aria-label="等宽"><span data-pe-icon="sameWidth" data-pe-icon-size="15"></span></button><button type="button" data-pe-layout="same-height" title="以最后选中的元件为基准统一高度" aria-label="等高"><span data-pe-icon="sameHeight" data-pe-icon-size="15"></span></button>
         </div>
       </details>
       <details class="inspector-section" data-inspector-section="text" open>
@@ -231,8 +239,8 @@
       <div class="field">
         <label>同级排序</label>
         <div class="row">
-          <button id="btn-move-up">↑ 上移</button>
-          <button id="btn-move-down">↓ 下移</button>
+          <button id="btn-move-up"><span class="tool-symbol" aria-hidden="true" data-pe-icon="arrowUp" data-pe-icon-size="13"></span>上移</button>
+          <button id="btn-move-down"><span class="tool-symbol" aria-hidden="true" data-pe-icon="arrowDown" data-pe-icon-size="13"></span>下移</button>
         </div>
         <div class="row">
           <button id="btn-move-front" type="button">置于顶层</button>
@@ -248,10 +256,10 @@
           <div class="interaction-toolbar"><strong>交互</strong><button id="interaction-add" type="button">添加交互</button></div>
           <div id="interaction-list" class="interaction-list" aria-label="交互列表"></div>
           <div class="interaction-toolbar"><label for="interaction-trigger">触发方式</label><select id="interaction-trigger"><option value="click">点击</option><option value="mouseenter">鼠标移入</option><option value="mouseleave">鼠标移出</option></select></div>
-          <div class="interaction-toolbar"><button id="interaction-up" type="button" title="上移交互">↑</button><button id="interaction-down" type="button" title="下移交互">↓</button><button id="interaction-delete" type="button">删除交互</button></div>
+          <div class="interaction-toolbar"><button id="interaction-up" type="button" title="上移交互"><span data-pe-icon="arrowUp" data-pe-icon-size="14"></span></button><button id="interaction-down" type="button" title="下移交互"><span data-pe-icon="arrowDown" data-pe-icon-size="14"></span></button><button id="interaction-delete" type="button">删除交互</button></div>
           <div class="interaction-toolbar"><strong>动作</strong><button id="interaction-action-add" type="button">添加动作</button></div>
           <div id="interaction-actions" class="interaction-list" aria-label="动作列表"></div>
-          <div class="interaction-toolbar"><button id="interaction-action-up" type="button" title="上移动作">↑</button><button id="interaction-action-down" type="button" title="下移动作">↓</button><button id="interaction-action-delete" type="button">删除动作</button></div>
+          <div class="interaction-toolbar"><button id="interaction-action-up" type="button" title="上移动作"><span data-pe-icon="arrowUp" data-pe-icon-size="14"></span></button><button id="interaction-action-down" type="button" title="下移动作"><span data-pe-icon="arrowDown" data-pe-icon-size="14"></span></button><button id="interaction-action-delete" type="button">删除动作</button></div>
           <label for="interaction-action">动作类型</label>
           <select id="interaction-action"><option value="navigate">打开链接／跳转页面</option><option value="show">显示元件</option><option value="hide">隐藏元件</option><option value="toggle">切换显隐</option><option value="text">修改元件文字</option><option value="delay">延时</option><option value="dialog-open">打开弹窗</option><option value="dialog-close">关闭弹窗</option></select>
           <div id="interaction-target-fields" hidden><label class="component-label" for="interaction-target">目标元件</label><div class="row"><input id="interaction-target" type="text" placeholder="选择元件或输入选择器"><button id="interaction-pick-target" type="button">画布选择</button></div></div>
@@ -274,7 +282,7 @@
 <!-- 快捷键设置窗口：默认隐藏，由 editor.js 打开/关闭。 -->
 <div id="custom-component-mask" class="modal-mask" hidden>
   <section class="modal custom-component-dialog" role="dialog" aria-modal="true" aria-labelledby="custom-component-title">
-    <header class="modal-head"><h2 id="custom-component-title">存为组件</h2><button id="custom-component-close" type="button" aria-label="关闭">×</button></header>
+    <header class="modal-head"><h2 id="custom-component-title">存为组件</h2><button id="custom-component-close" type="button" class="icon-btn" aria-label="关闭"><span data-pe-icon="close" data-pe-icon-size="15"></span></button></header>
     <p class="modal-tip" id="custom-component-tip">样式来自当前原型，放入其他原型时可能需要调整。</p>
     <div class="custom-component-fields" id="custom-component-fields">
       <label for="custom-component-name">组件名称</label><input id="custom-component-name" maxlength="100" type="text">
@@ -288,7 +296,7 @@
   <section id="shortcut-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="shortcut-title">
     <header class="modal-head">
       <h2 id="shortcut-title">快捷键设置</h2>
-      <button id="btn-shortcut-close" class="icon-btn" title="关闭">×</button>
+      <button id="btn-shortcut-close" class="icon-btn" title="关闭" aria-label="关闭"><span data-pe-icon="close" data-pe-icon-size="15"></span></button>
     </header>
     <p class="modal-tip">点击「录制…」后按下想使用的按键组合；Esc 取消录制。留空表示不设置快捷键。</p>
     <div id="shortcut-list" class="shortcut-list"></div>
@@ -302,6 +310,7 @@
   </section>
 </div>
 <div id="ai-settings-mask" class="modal-mask" hidden></div>
+<script src="icons.js"></script>
 <script src="shortcuts.js"></script>
 <script src="theme-controls.js"></script>
 <script src="component-library.js"></script>

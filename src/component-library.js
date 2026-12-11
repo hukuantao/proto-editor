@@ -4,6 +4,14 @@
   else root.PEComponentLibrary = factory();
 })(typeof window !== 'undefined' ? window : this, function () {
   'use strict';
+  // 组件缩略图标：优先用 icons.js 的 SVG；图标名缺失时退回圆点，保持网格对齐。
+  function makeIcon(name, size) {
+    var icons = typeof window !== 'undefined' && window.PEIcons;
+    if (!icons) return null;
+    var svg = icons.create(name || 'circle', { size: size || 20, weight: 1.7 });
+    if (svg) svg.setAttribute('class', 'component-icon');
+    return svg;
+  }
   function createLibrary(options) {
     var doc = options.document, list = options.list, search = options.search;
     var components = options.components, custom = [], collapsed = {}, active = null;
@@ -45,7 +53,8 @@
           button.textContent = component.name;
           button.title = component.name + (component.custom ? ' · ' + component.category + '（样式来自当前原型）' : '') + '：拖动到画布或点击后放置';
           button.draggable = true;
-          button.setAttribute('data-icon', component.icon || '◇');
+          var icon = makeIcon(component.icon);
+          if (icon) button.appendChild(icon);
           button.setAttribute('data-component-index', item.index);
           button.addEventListener('click', function () {
             if (dragging) return;
