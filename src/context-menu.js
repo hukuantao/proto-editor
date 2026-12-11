@@ -10,14 +10,16 @@
     root.id = 'pe-context-menu'; root.className = 'pe-context-menu'; root.hidden = true;
     root.setAttribute('role', 'menu'); root.setAttribute('aria-label', '元件操作');
     var items = [
-      ['copy', '复制'], ['paste', '粘贴'], ['duplicate', '复制并粘贴'],
-      ['up', '上移一层'], ['down', '下移一层'], ['front', '置于顶层'], ['back', '置于底层'],
-      ['copy-style', '复制样式'], ['paste-style', '粘贴样式'], ['save-component', '存为组件'], ['delete', '删除']
+      ['copy', '复制', 'copy'], ['paste', '粘贴', 'paste'], ['duplicate', '复制并粘贴', 'copy'],
+      ['up', '上移一层', 'arrowUp'], ['down', '下移一层', 'arrowDown'], ['front', '置于顶层', 'arrowUp'], ['back', '置于底层', 'arrowDown'],
+      ['copy-style', '复制样式', 'copy'], ['paste-style', '粘贴样式', 'paste'], ['save-component', '存为组件', 'component'], ['delete', '删除', 'trash']
     ];
     items.forEach(function (item) {
       var button = doc.createElement('button');
       button.type = 'button'; button.setAttribute('role', 'menuitem');
-      button.setAttribute('data-action', item[0]); button.textContent = item[1];
+      button.setAttribute('data-action', item[0]);
+      if (win.PEIcons && win.PEIcons.create) button.appendChild(win.PEIcons.create(item[2], { size: 15 }));
+      var label = doc.createElement('span'); label.textContent = item[1]; button.appendChild(label);
       button.addEventListener('click', function (e) {
         e.stopPropagation(); root.hidden = true; options.onAction(item[0]);
       });

@@ -63,9 +63,12 @@
   }
   function create(options) {
     var doc = options.document, mount = options.mount;
-    function makeButton(className, label, title, handler) {
+    function makeButton(className, label, title, handler, iconName) {
       var button = doc.createElement('button');
-      button.type = 'button'; button.className = className; button.textContent = label; button.title = title; button.setAttribute('aria-label', title);
+      button.type = 'button'; button.className = className; button.title = title; button.setAttribute('aria-label', title);
+      var icon = doc.defaultView.PEIcons && doc.defaultView.PEIcons.create ? doc.defaultView.PEIcons.create(iconName || 'circle', { size: 14 }) : null;
+      if (icon) button.appendChild(icon);
+      var text = doc.createElement('span'); text.textContent = label; button.appendChild(text);
       button.addEventListener('click', handler); return button;
     }
     function render(patches, issues) {
@@ -88,8 +91,15 @@
         if (patch.type === 'batch' && Array.isArray(patch.patches) && patch.patches.length) {
           children = doc.createElement('div'); children.className = 'change-history-children'; children.hidden = true;
           var toggle = makeButton('change-history-toggle', '展开', '展开批量修改', function () {
-            children.hidden = !children.hidden; toggle.textContent = children.hidden ? '展开' : '收起'; toggle.setAttribute('aria-expanded', String(!children.hidden));
-          });
+            children.hidden = !children.hidden;
+            var expanded = !children.hidden;
+            toggle.querySelector('span').textContent = expanded ? '收起' : '展开';
+            toggle.setAttribute('aria-label', expanded ? '收起批量修改' : '展开批量修改');
+            toggle.title = expanded ? '收起批量修改' : '展开批量修改';
+            var icon = toggle.querySelector('svg');
+            if (icon) icon.replaceWith(doc.defaultView.PEIcons.create(expanded ? 'chevronDown' : 'chevronRight', { size: 14 }));
+            toggle.setAttribute('aria-expanded', String(expanded));
+          }, 'chevronRight');
           toggle.setAttribute('aria-expanded', 'false'); head.appendChild(toggle);
           patch.patches.forEach(function (subpatch, subindex) { children.appendChild(row(subpatch, index, childPath.concat(subindex))); });
         }
@@ -97,7 +107,7 @@
         head.appendChild(makeButton('change-history-delete', '删除', '删除这条修改', function () {
           if (child) options.onDelete(index, childPath.slice());
           else options.onDelete(index);
-        }));
+        }, 'trash'));
         node.appendChild(head);
         if (relevant.length) {
           var message = doc.createElement('div'); message.className = 'change-history-issue';

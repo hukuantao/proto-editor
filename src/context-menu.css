@@ -12,8 +12,11 @@
   box-shadow: 0 8px 24px #14252e30;
 }
 .pe-context-menu button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
+  min-height: 29px;
   padding: 5px 9px;
   border: 0;
   border-radius: 5px;
@@ -21,8 +24,11 @@
   background: transparent;
   font-size: 12px;
 }
+.pe-context-menu button .pe-icon { flex: none; width: 15px; height: 15px; opacity: .78; }
+.pe-context-menu button span { min-width: 0; }
 .pe-context-menu button:hover:not(:disabled),
 .pe-context-menu button:focus-visible { background: var(--accent-soft, #e1f3ef); color: var(--accent-dark, #055b50); }
 .pe-context-menu button[data-action=delete] { color: #9f2637; }
+.pe-context-menu button[data-action=delete] .pe-icon { opacity: 1; }
 .pe-context-menu button[data-action=delete]:is(:hover,:focus-visible) { background: #fff0f0; }
 .pe-context-menu button:is([data-action=up],[data-action=copy-style],[data-action=delete]) { margin-top: 4px; border-top: 1px solid var(--line, #dce4e9); }

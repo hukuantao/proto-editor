@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   color-scheme: light;
   --ink: #1b2733;
   --muted: #5a6b7c;
@@ -566,7 +566,10 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .change-history-row { border-bottom: 1px solid var(--border); padding: 7px 0; }
 .change-history-head { display: flex; align-items: flex-start; gap: 3px; }
 .change-history-select { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; border: 0; background: transparent; }
-.change-history-delete, .change-history-toggle { flex: none; padding: 3px 4px; font-size: 11px; }
+.change-history-delete, .change-history-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 3px; flex: none; min-height: 27px; padding: 3px 5px; font-size: 11px; }
+.change-history-delete .pe-icon, .change-history-toggle .pe-icon { width: 14px; height: 14px; }
+.change-history-delete { color: #9f2637; }
+.change-history-delete:hover:not(:disabled) { border-color: #efc1c4; background: #fff4f4; }
 .change-history-children { padding-left: 12px; }
 .change-history-child { padding-top: 5px; }
 .change-history-issue { color: #b42318; font-size: 11px; padding: 3px 5px; overflow-wrap: anywhere; }
