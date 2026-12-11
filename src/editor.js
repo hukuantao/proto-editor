@@ -1738,6 +1738,12 @@
   function toggleInspector() { setPanelCollapsed('inspector', !isPanelCollapsed('inspector')); }
   PANEL_UI.library.buttons.forEach(function (id) { if ($(id)) $(id).addEventListener('click', toggleLibrary); });
   PANEL_UI.inspector.buttons.forEach(function (id) { if ($(id)) $(id).addEventListener('click', toggleInspector); });
+  // 左右面板拖动调宽；宽度记在 localStorage，存储不可用时仅本次运行生效。
+  if (window.PEPanelResize && $('library') && $('inspector')) {
+    var panelStorage = null;
+    try { panelStorage = window.localStorage; } catch (e) { /* 存储不可用时宽度仅本次运行生效。 */ }
+    panelResize = window.PEPanelResize.init({ document: document, workspace: document.querySelector('.workspace'), library: $('library'), inspector: $('inspector'), storage: panelStorage });
+  }
 
   // ---------- 保存 ----------
   // 检查补丁时仅允许访问当前授权的预览主页面。
