@@ -106,6 +106,8 @@
           </div>
         </details>
       </div>
+      <!-- 与左侧 btn-toggle-library 对称，切换右侧属性面板。 -->
+      <button id="btn-toggle-inspector" type="button" class="icon-btn" aria-label="收起属性面板" aria-controls="inspector" aria-expanded="true" title="收起属性面板（Ctrl+Alt+B）">›</button>
     </div>
     <!-- webview 由 editor.js 动态创建。 -->
     <div class="canvas" id="canvas">
@@ -122,8 +124,11 @@
     </div>
     <div id="ai-quick" class="ai-quick" hidden></div>
   </section>
-  <aside class="inspector">
-    <h3>属性面板</h3>
+  <aside class="inspector" id="inspector">
+    <div class="lib-head">
+      <h3>属性面板</h3>
+      <button id="btn-collapse-inspector" type="button" class="collapse-btn" aria-label="收起属性面板" aria-controls="inspector" aria-expanded="true" title="收起属性面板（Ctrl+Alt+B）">›</button>
+    </div>
     <div class="inspector-tabs" role="tablist" aria-label="属性类别">
       <button id="inspector-tab-design" type="button" role="tab" aria-controls="inspector-design" aria-selected="true">设计</button>
       <button id="inspector-tab-interaction" type="button" role="tab" aria-controls="inspector-interaction" aria-selected="false">交互</button>
@@ -311,6 +316,7 @@
 <script src="patch-compression.js"></script>
 <script src="feedback.js"></script>
 <script src="panel-controls.js"></script>
+<script src="panel-resize.js"></script>
 <script src="change-history.js"></script>
 <script src="numeric-controls.js"></script>
 <script src="ai-protocol.js"></script>

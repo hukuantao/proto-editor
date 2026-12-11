@@ -51,6 +51,7 @@
     { action: 'mode-interact', label: '切换到交互模式（测试原型按钮）', description: '原型按钮恢复可点击', default: 'CmdOrCtrl+I' },
     { action: 'toggle-mode', label: '切换编辑 / 平移', description: '在编辑与平移之间切换', default: 'CmdOrCtrl+E' },
     { action: 'toggle-library', label: '显示 / 隐藏组件库', description: '收起或展开左侧组件库', default: 'CmdOrCtrl+B' },
+    { action: 'toggle-inspector', label: '显示 / 隐藏属性面板', description: '收起或展开右侧属性面板', default: 'CmdOrCtrl+Alt+B' },
     { action: 'delete', label: '删除所选元素', description: '删除当前选中的原型元素', default: 'Delete' },
     { action: 'cancel-place', label: '取消放置', description: '退出组件放置状态', default: 'Esc' },
     { action: 'help', label: '快捷键说明', description: '打开快捷键速查', default: 'F1' },
@@ -438,7 +439,7 @@
     finally { historyBusy = false; }
   }
   $('patch-count').addEventListener('click', function () {
-    if (libraryCollapsed) toggleLibrary();
+    if (isPanelCollapsed('library')) setPanelCollapsed('library', false);
     if (panels && panels.showSidebar) panels.showSidebar(2);
   });
   var pagesPanel = window.PEPagesPanel ? window.PEPagesPanel.create({
@@ -690,6 +691,10 @@
     var libraryLabel = (collapsed ? '展开' : '收起') + '组件库';
     setShortcutTitle('btn-collapse-library', libraryLabel, 'toggle-library');
     setShortcutTitle('btn-toggle-library', libraryLabel, 'toggle-library');
+    var inspectorCollapsed = $('inspector') && $('inspector').classList.contains('collapsed');
+    var inspectorLabel = (inspectorCollapsed ? '展开' : '收起') + '属性面板';
+    setShortcutTitle('btn-collapse-inspector', inspectorLabel, 'toggle-inspector');
+    setShortcutTitle('btn-toggle-inspector', inspectorLabel, 'toggle-inspector');
   }
 
   async function loadShortcutsAtStartup() {
@@ -1702,30 +1707,43 @@
   $('btn-mode-pan').addEventListener('click', function () { setMode('pan'); });
   if ($('btn-mode-interact')) $('btn-mode-interact').addEventListener('click', function () { setMode('interact'); });
 
-  // ---------- 组件库折叠 ----------
-  var libraryCollapsed = false;
-  function toggleLibrary() {
-    libraryCollapsed = !libraryCollapsed;
-    $('library').classList.toggle('collapsed', libraryCollapsed);
-    var b = $('btn-collapse-library');
-    b.textContent = libraryCollapsed ? '›' : '‹';
-    var label = (libraryCollapsed ? '展开' : '收起') + '组件库';
-    b.title = label + shortcutHint('toggle-library');
-    b.setAttribute('aria-label', label);
-    b.setAttribute('aria-expanded', String(!libraryCollapsed));
-    var t = $('btn-toggle-library');
-    if (t) {
-      t.textContent = libraryCollapsed ? '›' : '‹';
-      t.title = label + shortcutHint('toggle-library');
-      t.setAttribute('aria-label', label);
-      t.setAttribute('aria-expanded', String(!libraryCollapsed));
-      t.classList.toggle('active', libraryCollapsed);
-    }
-    setStatus(libraryCollapsed ? '已收起组件库' + shortcutHint('toggle-library') : '已展开组件库');
+  // ---------- 左右面板折叠与调宽 ----------
+  // side 即面板元素 id；buttons[0] 为面板标题栏按钮，buttons[1] 为画布工具栏按钮。
+  var PANEL_UI = {
+    library: { name: '组件库', action: 'toggle-library', buttons: ['btn-collapse-library', 'btn-toggle-library'], expandedIcon: '‹', collapsedIcon: '›' },
+    inspector: { name: '属性面板', action: 'toggle-inspector', buttons: ['btn-collapse-inspector', 'btn-toggle-inspector'], expandedIcon: '›', collapsedIcon: '‹' }
+  };
+  var panelResize = null;
+  function isPanelCollapsed(side) { return !!$(side) && $(side).classList.contains('collapsed'); }
+  // 标题栏按钮与画布工具栏按钮共用同一个折叠状态。
+  function setPanelCollapsed(side, collapsed) {
+    var ui = PANEL_UI[side], panel = $(side);
+    if (!panel) return;
+    panel.classList.toggle('collapsed', collapsed);
+    var label = (collapsed ? '展开' : '收起') + ui.name;
+    ui.buttons.forEach(function (id, index) {
+      var b = $(id);
+      if (!b) return;
+      b.textContent = collapsed ? ui.collapsedIcon : ui.expandedIcon;
+      b.title = label + shortcutHint(ui.action);
+      b.setAttribute('aria-label', label);
+      b.setAttribute('aria-expanded', String(!collapsed));
+      if (index === 1) b.classList.toggle('active', collapsed);
+    });
+    // 收起后另一侧可用空间变化，拖动条显隐与宽度夹取需要重新计算。
+    if (panelResize) panelResize.refresh();
+    setStatus(collapsed ? '已收起' + ui.name + shortcutHint(ui.action) : '已展开' + ui.name);
   }
-  $('btn-collapse-library').addEventListener('click', toggleLibrary);
-  // 画布工具栏和组件库标题栏共用同一个折叠状态。
-  if ($('btn-toggle-library')) $('btn-toggle-library').addEventListener('click', toggleLibrary);
+  function toggleLibrary() { setPanelCollapsed('library', !isPanelCollapsed('library')); }
+  function toggleInspector() { setPanelCollapsed('inspector', !isPanelCollapsed('inspector')); }
+  PANEL_UI.library.buttons.forEach(function (id) { if ($(id)) $(id).addEventListener('click', toggleLibrary); });
+  PANEL_UI.inspector.buttons.forEach(function (id) { if ($(id)) $(id).addEventListener('click', toggleInspector); });
+  // 左右面板拖动调宽；宽度记在 localStorage，存储不可用时仅本次运行生效。
+  if (window.PEPanelResize && $('library') && $('inspector')) {
+    var panelStorage = null;
+    try { panelStorage = window.localStorage; } catch (e) { /* 存储不可用时宽度仅本次运行生效。 */ }
+    panelResize = window.PEPanelResize.init({ document: document, workspace: document.querySelector('.workspace'), library: $('library'), inspector: $('inspector'), storage: panelStorage });
+  }
 
   // ---------- 保存 ----------
   // 检查补丁时仅允许访问当前授权的预览主页面。
@@ -2251,6 +2269,7 @@
     // Ctrl+I 在编辑/交互之间切换，方便反复"编辑→点按钮验证→再编辑"。
     'mode-interact': function () { setMode(mode === 'interact' ? 'edit' : 'interact'); },
     'toggle-library': toggleLibrary,
+    'toggle-inspector': toggleInspector,
     preview: doPreview,
     'pick-browser': doPickBrowser,
     'default-browser': doUseDefaultBrowser,

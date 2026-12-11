@@ -113,7 +113,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   eq(migratedSaved.shortcuts.new, '', '保存其他快捷键时新建仍保持禁用');
   await handlers['reset-shortcuts']();
 
-  eq(main.SHORTCUT_ACTIONS.length, 23, '共 23 个可配置项');
+  eq(main.SHORTCUT_ACTIONS.length, 24, '共 24 个可配置项');
   eq(main.ACTION_LABELS.new, '新建原型', '新建动作名称');
   ok(main.SHORTCUT_ACTIONS.some(a => a.action === 'ai-quick' && a.default === 'CmdOrCtrl+K'), 'AI 快捷输入默认 Ctrl+K');
   ok(main.SHORTCUT_ACTIONS.some(a => a.action === 'ai-settings' && a.default === ''), 'AI 设置无默认快捷键');
@@ -122,9 +122,15 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   eq(defaults.new, 'CmdOrCtrl+N', '新建默认值');
   eq(defaults.help, 'F1', '帮助默认值');
   eq(defaults['mode-interact'], 'CmdOrCtrl+I', '交互模式默认值');
+  eq(defaults['toggle-inspector'], 'CmdOrCtrl+Alt+B', '属性面板收起默认 Ctrl+Alt+B');
+  // 旧配置里用户已把 Ctrl+Alt+B 绑给其他动作时，保留用户绑定，新动作的默认键让位。
+  const migratedInspector = main.normalizeShortcutMap({ 'mode-pan': 'CmdOrCtrl+Alt+B' });
+  eq(migratedInspector['mode-pan'], 'CmdOrCtrl+Alt+B', '旧配置占用 Ctrl+Alt+B 时保留用户绑定');
+  eq(migratedInspector['toggle-inspector'], '', '属性面板默认键冲突时禁用');
+  eq(main.normalizeShortcutMap({ help: 'F2' })['toggle-inspector'], 'CmdOrCtrl+Alt+B', '旧配置缺少该键时启用默认键');
 
   const meta = await handlers['get-shortcuts']();
-  ok(meta.ok && meta.actions.length === 23, 'get-shortcuts 返回完整动作表');
+  ok(meta.ok && meta.actions.length === 24, 'get-shortcuts 返回完整动作表');
   const fileMenu = findMenu(lastTemplate, '文件');
   eq(fileMenu[0].label, '新建原型…', '新建位于文件菜单首项');
   eq(fileMenu[0].accelerator, 'CmdOrCtrl+N', '新建菜单使用 Ctrl+N');
@@ -234,7 +240,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   menuHandler('shortcut-settings');
   await tick();
   eq(mask.hidden, false, '菜单动作打开设置窗口');
-  eq(list.children.length, 23, '设置窗口列出 23 行');
+  eq(list.children.length, 24, '设置窗口列出 24 行');
   ok(list.textContent.includes('切换到交互模式'), '列表含交互模式说明');
 
   const firstRecord = list.querySelector('button.shortcut-record[data-action="open"]');

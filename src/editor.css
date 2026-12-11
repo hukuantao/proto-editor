@@ -127,16 +127,18 @@ input::file-selector-button {
 
 .workspace { display: flex; min-width: 0; min-height: 0; }
 .library, .inspector { min-width: 0; flex-shrink: 0; background: var(--surface); overflow: auto; scrollbar-gutter: stable; }
-.library { width: 238px; padding: 15px 12px; border-right: 1px solid var(--line); }
-.inspector { width: 274px; padding: 15px 12px; border-left: 1px solid var(--line); }
+.library { width: var(--library-width, 238px); padding: 15px 12px; border-right: 1px solid var(--line); }
+.inspector { width: var(--inspector-width, 274px); padding: 15px 12px; border-left: 1px solid var(--line); }
 .library h3, .inspector h3 { margin: 0 0 13px; font-size: 14px; font-weight: 700; }
 .lib-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
 .lib-head h3 { margin: 0; }
 .collapse-btn { min-height: 27px; min-width: 27px; padding: 0 6px; font-size: 17px; line-height: 1; }
-.library.collapsed { width: 43px; padding: 14px 6px; overflow: hidden; scrollbar-gutter: auto; }
-.library.collapsed > :not(.lib-head), .library.collapsed h3 { display: none; }
-.library.collapsed .lib-head { justify-content: center; }
-.library.collapsed::after {
+/* 左右面板收起后都保留 43px 窄条，只显示展开按钮和竖排标题。 */
+.library.collapsed, .inspector.collapsed { width: 43px; padding: 14px 6px; overflow: hidden; scrollbar-gutter: auto; }
+.library.collapsed > :not(.lib-head), .inspector.collapsed > :not(.lib-head),
+.library.collapsed h3, .inspector.collapsed h3 { display: none !important; }
+.library.collapsed .lib-head, .inspector.collapsed .lib-head { justify-content: center; }
+.library.collapsed::after, .inspector.collapsed::after {
   content: "组件库";
   display: block;
   margin: 14px auto 0;
@@ -145,6 +147,14 @@ input::file-selector-button {
   font-size: 11px;
   color: var(--muted);
 }
+.inspector.collapsed::after { content: "属性面板"; }
+/* 面板拖动条：本身零宽不占布局，伪元素提供 6px 命中区；拖动期间画布 webview 不接收鼠标事件。 */
+.panel-resizer { position: relative; z-index: 7; flex: none; width: 0; outline: none; }
+.panel-resizer[hidden] { display: none; }
+.panel-resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; width: 6px; cursor: col-resize; }
+.panel-resizer:hover::before, .panel-resizer:focus-visible::before, .panel-resizer.active::before { background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 4px, transparent 4px); }
+body.panel-resizing { cursor: col-resize; user-select: none; }
+body.panel-resizing webview { pointer-events: none; }
 .hint { margin: 0 0 9px; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .component-search, #layers-search { margin-bottom: 8px; }
 .component-list { display: grid; gap: 5px; }
@@ -448,22 +458,22 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .modal-msg.error { background: #fff0f0; color: #9f2637; }
 
 @media (max-width: 1260px) {
-  .library { width: 212px; }
-  .inspector { width: 248px; }
+  .library { width: var(--library-width, 212px); }
+  .inspector { width: var(--inspector-width, 248px); }
   #tip { max-width: 25%; }
 }
 @media (max-width: 950px) {
   .toolbar { gap: 6px 10px; padding-inline: 10px; }
   .history-actions { padding-left: 8px; }
-  .library { width: 185px; padding-inline: 8px; }
-  .inspector { width: 218px; padding-inline: 8px; }
+  .library { width: var(--library-width, 185px); padding-inline: 8px; }
+  .inspector { width: var(--inspector-width, 218px); padding-inline: 8px; }
   #tip { display: none; }
 }
 @media (max-width: 680px) {
   .brand { flex-basis: 100%; }
   .preview-actions { margin-left: 0; }
-  .library { width: 144px; }
-  .inspector { width: 174px; }
+  .library { width: var(--library-width, 144px); }
+  .inspector { width: var(--inspector-width, 174px); }
   .component-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .canvas-toolbar { flex-wrap: wrap; }
   .canvas-document { flex-basis: 55%; }
@@ -473,6 +483,8 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
   .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(135px, 1.25fr) minmax(0, 1fr); }
   .canvas-workspace { grid-area: 1 / 1 / 2 / -1; }
   .library, .inspector { width: auto; border-top: 1px solid var(--line); }
+  /* 上下堆叠布局不支持拖动调宽。 */
+  .panel-resizer { display: none; }
   .inspector .guide-buttons { flex-wrap: wrap; }
   .canvas-illustration { display: none; }
   .canvas-empty h2 { margin-top: 0; }
