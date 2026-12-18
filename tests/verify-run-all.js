@@ -38,12 +38,24 @@ try {
   var electronStub = path.join(testRoot, 'node_modules', 'electron');
   fs.mkdirSync(electronStub, { recursive: true });
   fs.writeFileSync(path.join(electronStub, 'index.js'), 'module.exports = process.execPath;');
-  fs.writeFileSync(path.join(testDir, 'electron', 'verify.js'), 'console.log("默认沙箱入口");');
   var liveEnv = Object.assign({}, process.env); delete liveEnv.PE_UNSAFE_NO_SANDBOX;
-  var live = spawnSync(process.execPath, [runner, 'live'], { cwd: testDir, encoding: 'utf8', env: liveEnv });
-  assert.strictEqual(live.status, 0, '默认运行入口不能传入 --no-sandbox：' + live.stderr);
-  assert.match(live.stdout, /默认沙箱入口/);
-  console.log('测试入口的分类、顺序、汇总和退出码验证通过');
+  if (process.versions.electron) {
+    // 当前 Node 实际由 Electron 以 Node 模式提供，process.execPath 不是独立 node，
+    // 直接启动会打开桌面应用而不是执行脚本，因此这里直接校验参数构造逻辑。
+    var electronArgs = require('./run-all.js').electronArgs;
+    assert.deepStrictEqual(electronArgs({}), [], '默认运行入口不能传入 --no-sandbox');
+    assert.deepStrictEqual(electronArgs({ PE_UNSAFE_NO_SANDBOX: '1' }), ['--no-sandbox']);
+    console.log('测试入口的分类、顺序、汇总和退出码验证通过（Electron 运行时跳过真实入口启动）');
+  } else {
+    // 子进程输出经继承管道在不同 Node 版本上捕获不稳定，改用标记文件确认入口与参数。
+    var marker = path.join(testRoot, 'live-marker.json');
+    fs.writeFileSync(path.join(testDir, 'electron', 'verify.js'),
+      'require("fs").writeFileSync(' + JSON.stringify(marker) + ', JSON.stringify({ argv: process.argv.slice(2) }));');
+    var live = spawnSync(process.execPath, [runner, 'live'], { cwd: testDir, encoding: 'utf8', env: liveEnv });
+    assert.strictEqual(live.status, 0, '默认运行入口不能传入 --no-sandbox：' + live.stderr);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(marker, 'utf8')).argv, [], '默认运行入口不能传入 --no-sandbox');
+    console.log('测试入口的分类、顺序、汇总和退出码验证通过');
+  }
 } finally {
   fs.rmSync(testRoot, { recursive: true, force: true });
 }
