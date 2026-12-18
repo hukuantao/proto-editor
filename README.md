@@ -45,6 +45,7 @@
 - **修改记录与撤销**：所有修改按顺序记录，可定位、可单条删除、可撤销重做；崩溃后支持恢复未保存的修改。
 - **多页面与静态导出**：同目录 HTML 页面间切换，可导出不依赖脚本的静态 HTML。
 - **可自定义快捷键**：快捷键可在设置中录制、修改、清除与恢复默认，立即生效并持久化。
+- **版本号与自动更新**：工具栏品牌旁显示当前版本号；启动后自动通过 GitHub Releases 检查新版本，也可点击版本号或「帮助 → 检查更新…」手动检查，确认后自动下载安装包并启动安装程序。
 - **跨平台运行**：基于 Electron 45.5.0，Windows 下提供启动脚本与安装包构建命令。
 
 ## 应用截图
@@ -264,6 +265,12 @@ npm run dist:win
 ```
 
 使用 electron-builder 生成 Windows 安装包（`ProtoEditor-Setup-<version>-<arch>.exe`），构建配置见 `package.json` 的 `build` 字段。
+
+## 版本号与自动更新
+
+- 版本号以 `package.json` 的 `version` 为准（构建时写入应用，界面和「关于」信息从主进程读取）。
+- 更新检查请求 `https://api.github.com/repos/hukuantao/proto-editor/releases/latest`，比较 GitHub Release 标签版本与当前版本；发现新版本时在工具栏显示提示，点击版本号可下载安装包（`ProtoEditor-Setup-<version>-x64.exe`）到系统「下载」目录并启动安装。
+- 发布新版本时：递增 `package.json` 版本号 → `npm run dist:win` 构建 → 创建 `v<version>` 标签的 GitHub Release 并上传 `dist/ProtoEditor-Setup-<version>-x64.exe`。未发布 Release 或网络不可用时只给出提示，不影响编辑器使用。
 
 ## 注意
 

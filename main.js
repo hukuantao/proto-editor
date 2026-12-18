@@ -57,6 +57,11 @@ require('./ai-sessions')(ipcMain, {
   }
 });
 if (app.on) app.on('will-quit', function () { aiService.cancelAll(); });
+// 版本信息与更新检查：从 GitHub Releases 获取最新安装包。
+const updateService = require('./update-service').create(ipcMain, {
+  app: app, net: net, shell: shell, log: logLine,
+  getWindow: function () { return mainWindow; }
+});
 // 退出提醒：渲染层每次补丁/保存后同步脏状态；主进程关闭窗口时据此询问。
 let rendererDirty = false;
 let closingConfirmed = false;
@@ -155,6 +160,9 @@ function createWindow() {
     });
   }
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+  if (mainWindow.webContents && mainWindow.webContents.once) {
+    mainWindow.webContents.once('did-finish-load', function () { updateService.autoCheck(3000); });
+  }
   closingConfirmed = false;
   rendererDirty = false;
   recoveryService.resetForWindow();
@@ -438,7 +446,8 @@ function menuTemplate(map, suppress) {
     {
       label: '帮助',
       submenu: [
-        item('快捷键说明', 'help', 'F1')
+        item('快捷键说明', 'help', 'F1'),
+        item('检查更新…', 'check-update', '')
       ]
     }
   ];

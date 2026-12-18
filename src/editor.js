@@ -2278,6 +2278,7 @@
     'ai-quick': function () { if (aiPanel) aiPanel.openQuick(); else setStatus('AI 助手暂不可用'); },
     'ai-create': function () { if (aiPanel) aiPanel.openCreate(); else setStatus('AI 助手暂不可用'); },
     'ai-settings': function () { openAiSettings(); },
+    'check-update': function () { checkForUpdate(); },
     'cancel-place': function () { send({ cmd: 'escape' }); },
     'delete': function () { send({ cmd: 'delete' }); },
     help: function () {
@@ -2343,6 +2344,137 @@
     });
   }
 
+  // ---------- 版本与自动更新 ----------
+  var appVersion = '';
+  var updateState = { latest: '', hasUpdate: false, checking: false, downloading: false };
+
+  function notifyUpdate(message, isError) {
+    if (feedback) feedback.toast(message, { error: !!isError });
+    else setStatus(message);
+  }
+
+  function renderVersionUi() {
+    var chip = $('btn-check-update');
+    if (!chip) return;
+    chip.disabled = updateState.downloading;
+    if (updateState.downloading) {
+      chip.classList.remove('has-update');
+      chip.textContent = '正在下载更新…';
+      chip.title = '正在下载新版本安装包';
+      return;
+    }
+    if (updateState.hasUpdate && updateState.latest) {
+      chip.classList.add('has-update');
+      chip.textContent = '发现新版本 v' + updateState.latest;
+      chip.title = '点击下载并安装新版本';
+      return;
+    }
+    chip.classList.remove('has-update');
+    chip.textContent = appVersion ? 'v' + appVersion : '';
+    chip.title = '当前版本，点击检查更新';
+  }
+
+  function installUpdate() {
+    if (updateState.downloading || updateState.checking) return;
+    if (!api.downloadUpdate) { notifyUpdate('当前环境不支持下载更新', true); return; }
+    updateState.downloading = true;
+    renderVersionUi();
+    setStatus('正在下载新版本…');
+    api.downloadUpdate().then(function (result) {
+      updateState.downloading = false;
+      if (result && result.ok) {
+        updateState.hasUpdate = false;
+        updateState.latest = '';
+        renderVersionUi();
+        notifyUpdate('新版本安装包已下载：' + result.path + (result.launched ? '，已启动安装程序' : '，请手动运行安装程序'));
+        setStatus('更新安装包已就绪');
+      } else {
+        renderVersionUi();
+        notifyUpdate('更新下载失败：' + ((result && result.error) || '未知错误'), true);
+        setStatus('更新下载失败');
+      }
+    }).catch(function (e) {
+      updateState.downloading = false;
+      renderVersionUi();
+      notifyUpdate('更新下载失败：' + ((e && e.message) || e), true);
+      setStatus('更新下载失败');
+    });
+  }
+
+  function checkForUpdate() {
+    if (updateState.checking || updateState.downloading) return;
+    if (!api.checkUpdate) { notifyUpdate('当前环境不支持检查更新', true); return; }
+    updateState.checking = true;
+    setStatus('正在检查更新…');
+    api.checkUpdate().then(function (result) {
+      updateState.checking = false;
+      if (!result || !result.ok) {
+        notifyUpdate('检查更新失败：' + ((result && result.error) || '网络不可用'), true);
+        setStatus('检查更新失败');
+        return;
+      }
+      if (!result.hasUpdate) {
+        updateState.hasUpdate = false;
+        updateState.latest = '';
+        renderVersionUi();
+        notifyUpdate('当前已是最新版本 v' + result.current);
+        setStatus('当前已是最新版本');
+        return;
+      }
+      updateState.latest = result.latest;
+      updateState.hasUpdate = true;
+      renderVersionUi();
+      var message = '发现新版本 v' + result.latest + '（当前 v' + result.current + '）。';
+      if (result.notes) message += '\n\n' + String(result.notes).slice(0, 300);
+      message += '\n\n是否立即下载并安装？';
+      if (!window.confirm(message)) { setStatus('发现新版本 v' + result.latest); return; }
+      if (result.canInstall) { installUpdate(); return; }
+      if (api.openUpdatePage) {
+        api.openUpdatePage().then(function (opened) {
+          if (opened && opened.ok) notifyUpdate('已在浏览器打开下载页面');
+          else notifyUpdate('无法打开下载页面：' + ((opened && opened.error) || '未知错误'), true);
+        });
+      } else {
+        notifyUpdate('请前往发布页下载：' + result.url, true);
+      }
+    }).catch(function (e) {
+      updateState.checking = false;
+      notifyUpdate('检查更新失败：' + ((e && e.message) || e), true);
+      setStatus('检查更新失败');
+    });
+  }
+
+  function initVersionUi() {
+    var chip = $('btn-check-update');
+    if (chip) chip.addEventListener('click', function () {
+      if (updateState.downloading) return;
+      if (updateState.hasUpdate) installUpdate(); else checkForUpdate();
+    });
+    if (api.getAppInfo) {
+      api.getAppInfo().then(function (info) {
+        if (!info || !info.version) return;
+        appVersion = info.version;
+        document.title = '原型可视化编辑器 v' + appVersion;
+        renderVersionUi();
+      }).catch(function () {});
+    }
+    if (api.onUpdateAvailable) api.onUpdateAvailable(function (info) {
+      if (!info || !info.hasUpdate) return;
+      updateState.latest = info.latest;
+      updateState.hasUpdate = true;
+      renderVersionUi();
+      notifyUpdate('发现新版本 v' + info.latest + '，点击左上角版本号即可下载更新');
+    });
+    if (api.onUpdateProgress) api.onUpdateProgress(function (progress) {
+      if (!progress || !updateState.downloading || progress.done) return;
+      var text = progress.total ? ' ' + Math.min(100, Math.round(progress.received / progress.total * 100)) + '%' : '';
+      setStatus('正在下载新版本…' + text);
+      var chip = $('btn-check-update');
+      if (chip) chip.textContent = '正在下载更新' + text;
+    });
+    renderVersionUi();
+  }
+
   $('btn-new').addEventListener('click', function () { runAction('new'); });
   $('btn-new-canvas').addEventListener('click', function () { runAction('new'); });
   $('btn-ai-create-canvas').addEventListener('click', function () { runAction('ai-create'); });
@@ -2355,5 +2487,6 @@
   window.addEventListener('beforeunload', function () { api.cleanupPreview(); });
   refreshCounts();
   refreshShortcutUi();
+  initVersionUi();
   loadShortcutsAtStartup();
 })();

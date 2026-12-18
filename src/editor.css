@@ -121,6 +121,27 @@ input::file-selector-button {
   box-shadow: 0 1px 0 #ffffff26 inset, 0 4px 12px #04161b59, 0 0 0 1px #ffffff14;
 }
 .brand-name { color: #f4fbfa; }
+.brand .app-version {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: #b8d6d2;
+  background: #223640;
+  border: 1px solid #35474f;
+  box-shadow: none;
+  cursor: pointer;
+}
+.brand .app-version:hover:not(:disabled) { background: #2f4551; border-color: #6b8091; color: #fff; }
+.brand .app-version.has-update {
+  color: #10382f;
+  background: #a7ebd7;
+  border-color: #a7ebd7;
+  font-weight: 600;
+}
+.brand .app-version.has-update:hover:not(:disabled) { background: #c5f6e8; border-color: #c5f6e8; color: #0d2e27; }
 .toolbar-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .history-actions { border-left: 1px solid #35474f; padding-left: 14px; }
 .preview-actions { margin-left: auto; }

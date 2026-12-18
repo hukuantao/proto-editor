@@ -55,6 +55,13 @@ contextBridge.exposeInMainWorld('pe', {
   saveShortcuts: (shortcuts) => ipcRenderer.invoke('save-shortcuts', { shortcuts }),
   resetShortcuts: () => ipcRenderer.invoke('reset-shortcuts'),
   setShortcutCapture: (on) => ipcRenderer.invoke('set-shortcut-capture', { on }),
+  // 版本与自动更新：检查 GitHub Releases 并下载安装包。
+  getAppInfo: () => ipcRenderer.invoke('get-app-info'),
+  checkUpdate: () => ipcRenderer.invoke('check-update', { force: true }),
+  downloadUpdate: () => ipcRenderer.invoke('download-update'),
+  openUpdatePage: () => ipcRenderer.invoke('open-update-page'),
+  onUpdateAvailable: (callback) => ipcRenderer.on('pe-update-available', (_event, info) => callback(info)),
+  onUpdateProgress: (callback) => ipcRenderer.on('pe-update-progress', (_event, info) => callback(info)),
   // AI 助手：请求与事件全部经主进程，渲染层不接触子进程。
   ai: {
     detect: () => ipcRenderer.invoke('ai-detect'),
