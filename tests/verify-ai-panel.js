@@ -80,12 +80,40 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   assert.strictEqual(agent.value, 'cli:claude', '默认 agent 不可用时选第一个可用的');
   assert.strictEqual(agent.querySelector('option[value="cli:codex"]').disabled, true);
   const sessionList = doc.getElementById('ai-session-list');
-  // 合并后「新会话」只有页签头部的 #ai-new-session 一个入口，会话记录可用时它同时新建会话记录。
+  // 会话管理独立成弹窗：「历史会话」按钮打开弹窗，「新会话」在页签头部与弹窗底部各有一个入口。
+  const sessionMask = doc.getElementById('ai-session-mask');
+  const sessionOpen = doc.getElementById('ai-sessions');
+  const sessionClose = doc.getElementById('ai-session-close');
+  const sessionCancel = doc.getElementById('ai-session-cancel');
+  const sessionNewInDialog = doc.getElementById('ai-session-new');
   const sessionNew = doc.getElementById('ai-new-session');
-  const sessionDelete = doc.getElementById('ai-session-delete');
-  assert.ok(sessionList && sessionNew && sessionDelete, '会话入口已渲染');
-  assert.match(sessionList.querySelector('option[value=' + other.id + ']').textContent, /其他原型/);
-  const selectSession = id => { sessionList.value = id; sessionList.dispatchEvent(new dom.window.Event('change')); };
+  assert.ok(sessionMask && sessionList && sessionOpen && sessionNew && sessionClose && sessionCancel && sessionNewInDialog, '会话弹窗与入口已渲染');
+  assert.strictEqual(sessionMask.hidden, true, '弹窗默认隐藏');
+  const sessionRow = id => sessionList.querySelector('li[data-session-id="' + id + '"]');
+  const activeSessionId = () => {
+    const active = sessionList.querySelector('.ai-session-item.is-active');
+    return active ? active.getAttribute('data-session-id') : '';
+  };
+  const openSessions = async () => { sessionOpen.click(); await tick(); await tick(); assert.strictEqual(sessionMask.hidden, false, '历史会话弹窗已打开'); };
+  const clickSession = id => {
+    const row = sessionRow(id);
+    assert.ok(row, '历史会话列表应包含 ' + id);
+    row.querySelector('.ai-session-open').click();
+  };
+  const clickDelete = id => {
+    const row = sessionRow(id);
+    assert.ok(row, '历史会话列表应包含 ' + id);
+    row.querySelector('.ai-session-delete').click();
+  };
+  const selectSession = async id => { clickSession(id); await tick(); await tick(); };
+  await openSessions();
+  assert.match(sessionRow(other.id).textContent, /其他原型/);
+  assert.strictEqual(activeSessionId(), '', '尚无当前会话');
+  sessionMask.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.strictEqual(sessionMask.hidden, true, 'Esc 关闭弹窗');
+  sessionOpen.click(); await tick(); await tick();
+  sessionClose.click();
+  assert.strictEqual(sessionMask.hidden, true, '关闭按钮关闭弹窗');
 
   assert.strictEqual(await panel.send('改成圆角'), false);
   assert.strictEqual(calls.status.at(-1), '请先在画布中选择元件');
@@ -101,20 +129,27 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   assert.strictEqual(doc.getElementById('ai-send').disabled, true);
   panel.handleEvent({ requestId: 'other', type: 'result', data: {} });
   assert.strictEqual(panel.phase(), 'running', '忽略其他请求的事件');
-  sessionNew.click(); selectSession(other.id);
-  assert.deepStrictEqual([sessionCalls.new.length, sessionCalls.load.length, sessionList.value], [0, 0, '']);
+  sessionNew.click();
+  await openSessions();
+  clickSession(other.id); await tick();
+  assert.deepStrictEqual([sessionCalls.new.length, sessionCalls.load.length, sessionMask.hidden], [0, 0, false]);
   assert.strictEqual(calls.status.at(-1), 'AI 正在生成，请先取消或等待完成');
+  sessionCancel.click();
 
   panel.handleEvent({ requestId: 'req-1', type: 'result', data: { message: '已改为圆角', patches: [style('r1', '12px'), style('r9', '1px'), style('r2', '4px')] } });
   await tick(); await tick();
   assert.strictEqual(panel.phase(), 'pending');
-  const firstSessionId = sessionList.value;
+  const firstSessionId = activeSessionId();
   assert.ok(firstSessionId, '首轮自动创建会话');
   assert.deepStrictEqual(sessionCalls.append[0].messages, [{ role: 'user', text: '改成圆角' }, { role: 'assistant', text: '已改为圆角' }]);
   assert.strictEqual(sessionCalls.append[0].documentPath, 'doc-1');
-  sessionNew.click(); selectSession(other.id); sessionDelete.click();
-  assert.deepStrictEqual([sessionCalls.new.length, sessionCalls.load.length, sessionCalls.delete.length, sessionList.value], [0, 0, 0, firstSessionId]);
+  sessionNew.click();
+  await openSessions();
+  clickSession(other.id); await tick();
+  clickDelete(firstSessionId); await tick();
+  assert.deepStrictEqual([sessionCalls.new.length, sessionCalls.load.length, sessionCalls.delete.length, activeSessionId()], [0, 0, 0, firstSessionId]);
   assert.strictEqual(calls.status.at(-1), '请先应用或放弃当前 AI 修改');
+  sessionCancel.click();
   assert.deepStrictEqual(calls.pendingChanged, [true], '进入待确认时通知宿主（running 与 idle 之间的切换不通知）');
   assert.strictEqual(calls.preview.length, 1);
   assert.deepStrictEqual(calls.preview[0].patches.map(p => p.selector), ['#btn', '#tip'], 'ref 无效的补丁不预览');
@@ -360,53 +395,86 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   dom3.window.close();
 
   // 新建会话保留当前选择，格式重试完成后只追加一次。
-  const historyIds = ['', ...stored.keys()];
+  const historyIds = [...stored.keys()];
   sessionNew.click(); await tick();
   sessionNew.click(); await tick();
   const newId = sessionCalls.new[0];
   assert.notStrictEqual(newId, firstSessionId);
   assert.deepStrictEqual(sessionCalls.new, [newId, newId]);
-  assert.strictEqual(sessionList.value, '');
-  assert.strictEqual(sessionList.selectedOptions[0]?.textContent, '历史会话');
-  assert.deepStrictEqual(Array.from(sessionList.options, option => option.value), historyIds);
+  assert.strictEqual(activeSessionId(), '', '草稿会话尚未写入历史列表');
+  assert.deepStrictEqual(Array.from(sessionList.querySelectorAll('li[data-session-id]'), li => li.getAttribute('data-session-id')), historyIds);
   assert.strictEqual(doc.getElementById('ai-log').textContent, '');
   assert.strictEqual(agent.value, 'cli:claude');
   assert.strictEqual(await panel.send('新会话重试'), true);
   assert.doesNotMatch(calls.run.at(-1).prompt, /之前的对话/);
   assert.ok(sessionCalls.append[0].turnId);
   const appendCount = sessionCalls.append.length;
-  sessionDelete.click();
+  await openSessions();
+  clickDelete(other.id); await tick();
   assert.strictEqual(sessionCalls.delete.length, 0);
   assert.strictEqual(calls.status.at(-1), 'AI 正在生成，请先取消或等待完成');
+  sessionCancel.click();
   panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: 'invalid' }); await tick();
   panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '重试成功', patches: [] } }); await tick();
   assert.strictEqual(sessionCalls.append.length, appendCount + 1);
   assert.strictEqual(sessionCalls.append.at(-1).sessionId, newId);
   assert.notStrictEqual(sessionCalls.append.at(-1).turnId, sessionCalls.append[0].turnId);
-  assert.strictEqual(sessionList.value, newId);
+  assert.strictEqual(activeSessionId(), newId);
 
   // 较慢的旧请求不能覆盖最新选择。同一原型更换预览会话后仍能继续发送。
   documentKey = 'doc-1|guest-2';
   let resolveOld;
   loadLater = id => id === other.id ? new Promise(resolve => { resolveOld = resolve; }) : undefined;
-  selectSession(other.id); selectSession(firstSessionId); await tick();
+  await openSessions();
+  clickSession(other.id); clickSession(firstSessionId); await tick();
   resolveOld(); await tick();
   loadLater = null;
-  assert.strictEqual(sessionList.value, firstSessionId);
+  await tick();
+  assert.strictEqual(sessionMask.hidden, true, '载入成功后关闭弹窗');
+  assert.strictEqual(activeSessionId(), firstSessionId);
   assert.match(doc.getElementById('ai-log').textContent, /用户：改成圆角[\s\S]*已改为圆角/);
   assert.strictEqual(await panel.send('接着改'), true);
   assert.match(calls.run.at(-1).prompt, /用户：改成圆角/);
-  panel.handleEvent({ requestId: 'req-' + runCount, type: 'error', code: 'cancelled', message: '已取消' });
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '接着改好了', patches: [] } });
+  await tick(); await tick();
+  assert.strictEqual(sessionCalls.append.at(-1).sessionId, firstSessionId, '继续对话追加到所选历史会话');
+  assert.match(doc.getElementById('ai-log').textContent, /用户：改成圆角[\s\S]*接着改好了/);
 
-  selectSession(other.id); await tick();
+  // 删除非当前会话：当前对话与当前选择保持不变，列表刷新移除该项。
+  const removable = { id: 'removable-1', title: '可删除会话', agent: 'claude', model: '', documentPath: 'doc-1', createdAt: 1, updatedAt: 2, messages: [] };
+  stored.set(removable.id, removable);
+  await openSessions();
+  assert.ok(sessionRow(removable.id), '列表应包含可删除会话');
+  clickDelete(removable.id); await tick(); await tick();
+  assert.deepStrictEqual(sessionCalls.delete, [removable.id]);
+  assert.strictEqual(activeSessionId(), firstSessionId, '删除非当前会话不改变当前会话');
+  assert.match(doc.getElementById('ai-log').textContent, /接着改好了/);
+  assert.ok(!sessionRow(removable.id), '已删除会话从列表移除');
+  assert.strictEqual(sessionMask.hidden, false, '删除后弹窗保持打开');
+  sessionCancel.click();
+
+  await openSessions();
+  await selectSession(other.id);
   assert.match(doc.getElementById('ai-log').textContent, /用户：另一页需求[\s\S]*另一页结果/);
   assert.strictEqual(calls.status.at(-1), '已切换到其它原型的会话，请重新在画布中选择元件');
   assert.strictEqual(await panel.send('旧选择不得复用'), false);
-  sessionDelete.click(); await tick();
-  assert.deepStrictEqual(sessionCalls.delete, [other.id]);
-  assert.strictEqual(sessionList.value, '');
-  assert.ok(!sessionList.querySelector('option[value=' + other.id + ']'));
+  await openSessions();
+  clickDelete(other.id); await tick(); await tick();
+  assert.deepStrictEqual(sessionCalls.delete, [removable.id, other.id]);
+  assert.strictEqual(activeSessionId(), '', '删除当前会话后清空当前选择');
+  assert.ok(!sessionRow(other.id), '已删除的当前会话从列表移除');
   assert.strictEqual(doc.getElementById('ai-log').textContent, '');
+  sessionCancel.click();
+
+  // 弹窗内「新会话」创建草稿会话后关闭弹窗并清空当前对话。
+  await openSessions();
+  const newCount = sessionCalls.new.length;
+  sessionNewInDialog.click(); await tick(); await tick();
+  assert.strictEqual(sessionCalls.new.length, newCount + 1);
+  assert.strictEqual(sessionMask.hidden, true, '弹窗内新建会话后关闭弹窗');
+  assert.strictEqual(activeSessionId(), '', '草稿会话不写入历史列表');
+  assert.strictEqual(doc.getElementById('ai-log').textContent, '');
+  assert.strictEqual(calls.status.at(-1), '已开始新会话');
 
   // 切换原型后延迟保存，首次点「再次保存」须先提示，取消后重试同一份内容不再提示。
   const inlineWarning = 'AI 生成的原型含内联脚本，请确认后保存';

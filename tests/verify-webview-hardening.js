@@ -1,7 +1,7 @@
 /* 主进程必须约束 webview 的预加载脚本和危险能力。 */
 'use strict';
 const assert = require('assert'), fs = require('fs'), path = require('path'), Module = require('module');
-const handlers = {}, dir = path.join(__dirname, '..', '.tmp', 'webview-hardening'); fs.mkdirSync(dir, {recursive:true});
+const handlers = {}, dir = require('./electron/temp-profile').createTempProfile('webview-hardening-');
 const source = path.join(dir, 'source.html'); fs.writeFileSync(source, '<html><body>测试</body></html>');
 let window;
 class FakeWindow {

@@ -5,9 +5,8 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const { app, BrowserWindow } = require('electron');
-const tempRoot = path.resolve(__dirname, '../../.tmp');
-fs.mkdirSync(tempRoot, { recursive: true });
-app.setPath('userData', fs.mkdtempSync(path.join(tempRoot, 'static-export-')));
+const workDir = require('./temp-profile').createTempProfile('static-export-');
+app.setPath('userData', workDir);
 const exporter = require(path.resolve(__dirname, '../../src/static-export.js'));
 app.on('window-all-closed', function () {});
 app.whenReady().then(async function () {

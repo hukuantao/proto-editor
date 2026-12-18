@@ -20,7 +20,7 @@ function waitTerminal(events, id, ms) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     (function poll() {
-      const hit = events.find(e => e.requestId === id && e.type !== 'progress');
+      const hit = events.find(e => e.requestId === id && e.type !== 'progress' && e.type !== 'delta');
       if (hit) return resolve(hit);
       if (Date.now() - started > (ms || 10000)) return reject(new Error('等待 AI 事件超时'));
       setTimeout(poll, 20);

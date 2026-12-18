@@ -6,9 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, dialog, webContents } = require('electron');
 const root = path.resolve(__dirname, '../..');
-const tempRoot = path.join(root, '.tmp');
-fs.mkdirSync(tempRoot, { recursive: true });
-const workDir = fs.mkdtempSync(path.join(tempRoot, 'history-electron-'));
+const workDir = require('./temp-profile').createTempProfile('history-electron-');
 const prototype = path.join(workDir, 'prototype.html');
 const patches = [
   { type: 'text', selector: '#target', value: '修改后的文字', hint: '测试按钮' },

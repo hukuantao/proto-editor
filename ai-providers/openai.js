@@ -16,7 +16,13 @@ function headersFor(key, extra, stream) {
 function buildChat(input) {
   const params = input.params || {};
   const hinted = !!input.schema && input.level !== 'json_schema';
-  const body = { model: input.model, messages: [{ role: 'user', content: hinted ? input.prompt + schemaHint(input.schema) : input.prompt }], stream: !!input.stream };
+  const text = hinted ? input.prompt + schemaHint(input.schema) : input.prompt;
+  const images = Array.isArray(input.images) ? input.images : [];
+  // 无图片时保持纯字符串 content，兼容只接受文本的服务商；有图片时用 OpenAI 多模态内容数组。
+  const content = images.length ? [{ type: 'text', text: text }].concat(images.map(function (image) {
+    return { type: 'image_url', image_url: { url: 'data:' + image.mediaType + ';base64,' + image.data } };
+  })) : text;
+  const body = { model: input.model, messages: [{ role: 'user', content: content }], stream: !!input.stream };
   if (input.schema && input.level === 'json_schema') body.response_format = { type: 'json_schema', json_schema: { name: 'pe_edit', strict: true, schema: input.schema } };
   if (input.schema && input.level === 'json_object') body.response_format = { type: 'json_object' };
   if (params.temperature != null) body.temperature = params.temperature;
@@ -35,8 +41,10 @@ function parseModels(json) {
 }
 function errorMessage(json) { return json && json.error ? String(json.error.message || json.error) : ''; }
 // 正文计入结果；reasoning_content（DeepSeek、千问等的思考过程）只计入已接收字数。
+// 流式增量单独排队，由 takeDeltas() 交给上层展示；不影响 end() 返回的完整结果。
 function createStream() {
-  let text = '', received = 0, thinking = false, truncated = false, failure = null;
+  let text = '', received = 0, thinking = false, truncated = false, failure = null, deltas = [];
+  function pushDelta(channel, value) { if (value) deltas.push({ channel: channel, text: value }); }
   return {
     feed: function (raw) {
       if (raw === '[DONE]') return {};
@@ -50,13 +58,15 @@ function createStream() {
       const choice = event && Array.isArray(event.choices) ? event.choices[0] : null;
       if (!choice) return {};
       const delta = choice.delta || {};
-      if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) { received += delta.reasoning_content.length; thinking = true; }
-      if (typeof delta.content === 'string' && delta.content) { text += delta.content; received += delta.content.length; thinking = false; }
+      const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : (typeof delta.reasoning === 'string' ? delta.reasoning : '');
+      if (reasoning) { received += reasoning.length; thinking = true; pushDelta('thinking', reasoning); }
+      if (typeof delta.content === 'string' && delta.content) { text += delta.content; received += delta.content.length; thinking = false; pushDelta('text', delta.content); }
       if (choice.finish_reason === 'length') truncated = true;
       return {};
     },
     received: function () { return received; },
     thinking: function () { return thinking; },
+    takeDeltas: function () { const out = deltas; deltas = []; return out; },
     end: function () {
       if (failure) return { error: failure };
       return truncated ? { error: TRUNCATED } : { data: text };

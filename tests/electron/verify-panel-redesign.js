@@ -8,7 +8,7 @@ const { app, BrowserWindow, dialog, webContents, Menu } = require('electron');
 const root = path.resolve(__dirname, '../..');
 const tempRoot = path.join(root, '.tmp');
 fs.mkdirSync(tempRoot, { recursive: true });
-const workDir = fs.mkdtempSync(path.join(tempRoot, 'panel-redesign-'));
+const workDir = require('./temp-profile').createTempProfile('panel-redesign-');
 const prototype = path.join(workDir, 'prototype.html');
 fs.copyFileSync(path.join(root, 'tests/fixtures/panel-redesign.html'), prototype);
 app.setPath('userData', workDir);

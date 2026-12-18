@@ -10,6 +10,36 @@
   var ACTIONS = ['navigate', 'show', 'hide', 'toggle', 'text', 'delay', 'dialog-open', 'dialog-close'];
   var TYPE_NAMES = { text: '文字', style: '样式', attr: '属性', delete: '删除', interaction: '交互' };
   var NULLABLE_STRING = { type: ['string', 'null'] };
+  // 会话图片输入限制：渲染层与主进程共用同一套校验，避免把超限数据传给 CLI 或服务商。
+  var IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  var IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+  var MAX_IMAGES = 4;
+  var MAX_IMAGE_CHARS = 3000000;
+  var MAX_TOTAL_IMAGE_CHARS = 8000000;
+  var BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/;
+  function imageExt(mediaType) {
+    return IMAGE_EXT[mediaType] || 'png';
+  }
+  // 把界面或 IPC 传入的图片规整为 { mediaType, data, name }；不合法时返回可展示的错误。
+  function normalizeImages(raw) {
+    if (raw == null) return { ok: true, images: [] };
+    if (!Array.isArray(raw)) return { ok: false, error: '图片数据无效' };
+    if (raw.length > MAX_IMAGES) return { ok: false, error: '一次最多添加 ' + MAX_IMAGES + ' 张图片' };
+    var images = [], total = 0;
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i] || {};
+      var mediaType = String(item.mediaType || '').toLowerCase();
+      if (IMAGE_TYPES.indexOf(mediaType) < 0) return { ok: false, error: '仅支持 PNG、JPEG、GIF、WebP 图片' };
+      var data = typeof item.data === 'string' ? item.data : '';
+      if (!data) return { ok: false, error: '图片内容为空' };
+      if (data.length > MAX_IMAGE_CHARS) return { ok: false, error: '单张图片过大（约 2MB 以内）' };
+      if (data.length % 4 !== 0 || !BASE64_BODY.test(data)) return { ok: false, error: '图片数据格式无效' };
+      total += data.length;
+      if (total > MAX_TOTAL_IMAGE_CHARS) return { ok: false, error: '图片总大小过大' };
+      images.push({ mediaType: mediaType, data: data, name: typeof item.name === 'string' ? item.name.slice(0, 120) : '' });
+    }
+    return { ok: true, images: images };
+  }
 
   // Codex 严格模式要求：每个对象禁止额外字段且全部字段必填，不适用的字段用 null。
   var ACTION_SCHEMA = { type: 'object', additionalProperties: false, required: ['type', 'target', 'value', 'ms'], properties: {
@@ -268,10 +298,38 @@
     if (item.op === 'interaction' && Array.isArray(item.groups)) return head + '：' + describeGroups(item.groups);
     return head;
   }
-  function toPatches(raw, refs) {
+  // 清单里的改动细节：样式尽量带上原值（只有所选元件的根节点有计算样式），其余直接给出新值。
+  function describeDiff(item, ref, context) {
+    if (!item || typeof item !== 'object') return '';
+    if (item.op === 'style' && Array.isArray(item.css)) {
+      var styles = null;
+      var selected = context && Array.isArray(context.selected) ? context.selected : [];
+      for (var i = 0; i < selected.length; i++) {
+        if (selected[i] && selected[i].ref === ref && selected[i].styles) { styles = selected[i].styles; break; }
+      }
+      return item.css.map(function (c) {
+        var name = String(c && c.property || '').trim();
+        var next = c && c.value == null ? '清除' : brief(c && c.value);
+        var before = styles && typeof styles[name] === 'string' ? styles[name] : '';
+        return name + '：' + (before ? before + ' → ' : '') + next;
+      }).join('\n');
+    }
+    if (item.op === 'text') return '新文字：' + brief(item.value);
+    if (item.op === 'attr') {
+      var isLink = LINK_ATTRS.indexOf(String(item.name || '').trim().toLowerCase()) >= 0;
+      return brief(item.name) + '：' + (item.value == null ? '移除' : isLink ? describeLink(item.value) : brief(item.value));
+    }
+    if (item.op === 'interaction' && Array.isArray(item.groups)) return describeGroups(item.groups);
+    if (item.op === 'delete') return '隐藏该元件';
+    return '';
+  }
+  function toPatches(raw, refs, context) {
     return (Array.isArray(raw) ? raw : []).map(function (item, index) {
       var result = convertOne(item, index, refs || {});
       result.summary = summarize(item);
+      result.op = item && typeof item === 'object' ? item.op : '';
+      result.target = selectorOf(refs || {}, item && item.ref);
+      result.detail = describeDiff(item, item && item.ref, context);
       return result;
     });
   }
@@ -284,5 +342,7 @@
   }
   return { OPS: OPS, schemaFor: schemaFor, buildPrompt: buildPrompt, parseResult: parseResult,
     toPatches: toPatches, batchFrom: batchFrom, safeLink: safeLink, summarize: summarize, isValidModel: isValidModel,
-    createdHtmlError: createdHtmlError };
+    createdHtmlError: createdHtmlError, normalizeImages: normalizeImages, imageExt: imageExt,
+    IMAGE_TYPES: IMAGE_TYPES, MAX_IMAGES: MAX_IMAGES, MAX_IMAGE_CHARS: MAX_IMAGE_CHARS,
+    MAX_TOTAL_IMAGE_CHARS: MAX_TOTAL_IMAGE_CHARS };
 });

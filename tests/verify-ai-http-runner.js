@@ -17,7 +17,7 @@ function runChat(runner, opts) {
   return new Promise(resolve => {
     const events = [];
     runner.chat(Object.assign({ key: 'sk-secret', model: 'm1', prompt: 'P', schema: { type: 'object' },
-      onEvent: e => { events.push(e); if (e.type !== 'progress') resolve(events); } }, opts));
+      onEvent: e => { events.push(e); if (e.type !== 'progress' && e.type !== 'delta') resolve(events); } }, opts));
   });
 }
 function hang() {
@@ -36,10 +36,21 @@ function hang() {
   const progress = events.filter(e => e.type === 'progress');
   assert.ok(progress.length >= 2 && progress.length <= 3, '进度被节流：' + progress.length);
   assert.ok(progress.some(e => /^DeepSeek · m1 生成中，已接收 \d+ 字$/.test(e.text)));
+  assert.deepStrictEqual(events.filter(e => e.type === 'delta').map(e => e.channel + ':' + e.text),
+    ['text:{"message":', 'text:"ok",', 'text:"patches":[]}'], '文本增量逐块转发，不被进度节流丢弃');
   assert.strictEqual(calls[0].url, 'https://api.example.com/v1/chat/completions');
   assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer sk-secret');
   assert.strictEqual(JSON.parse(calls[0].init.body).response_format.type, 'json_schema');
   assert.ok(calls[0].init.signal instanceof AbortSignal);
+  // 1b. 思考过程：reasoning_content 转成 thinking 增量，且不进入最终结果文本。
+  runner = createRunner({ fetch: async () => sse([
+    'data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content: '先看' } }] }) + '\n\n',
+    'data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content: '样式' } }] }) + '\n\n',
+    delta('{"message":"ok","patches":[]}'), 'data: [DONE]\n\n']) });
+  events = await runChat(runner, { provider: provider() });
+  assert.deepStrictEqual(events.filter(e => e.type === 'delta' && e.channel === 'thinking').map(e => e.text), ['先看', '样式']);
+  assert.strictEqual(events.filter(e => e.type === 'delta' && e.channel === 'text').map(e => e.text).join(''), '{"message":"ok","patches":[]}');
+  assert.deepStrictEqual(events.at(-1), { type: 'result', data: '{"message":"ok","patches":[]}' });
 
   // 2. 降级：json_schema 返回 400 → json_object 成功，并按「服务商 + 模型」缓存。
   const bodies = [];

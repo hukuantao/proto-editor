@@ -7,9 +7,7 @@ const path = require('path');
 const { app, BrowserWindow, dialog, webContents } = require('electron');
 
 const root = path.resolve(__dirname, '../..');
-const tempRoot = path.join(root, '.tmp');
-fs.mkdirSync(tempRoot, { recursive: true });
-const workDir = fs.mkdtempSync(path.join(tempRoot, 'movement-electron-'));
+const workDir = require('./temp-profile').createTempProfile('movement-electron-');
 const prototype = path.join(workDir, 'prototype.html');
 fs.copyFileSync(path.join(root, 'tests/fixtures/movement-hover.html'), prototype);
 app.setPath('userData', workDir);

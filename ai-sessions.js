@@ -3,18 +3,41 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const protocol = require('./src/ai-protocol');
 
 const MAX_SESSIONS = 50;
 const MAX_MESSAGES = 200;
 const MAX_TEXT = 20000;
+// 单个会话最多保留的图片数据量（base64 字符数）；超出时从最旧的消息开始丢弃图片，只保留文字。
+const MAX_SESSION_IMAGE_CHARS = 8000000;
 const TRUNCATED = '…（已截断）';
 const WRITE_WARNING = '会话记录无法写入磁盘，仅本次运行有效';
 
 function validMessages(messages, stored) {
   return Array.isArray(messages) && messages.length % 2 === 0 && messages.every(function (message, index) {
     return message && message.role === (index % 2 ? 'assistant' : 'user') && typeof message.text === 'string' &&
-      (!stored || Number.isFinite(message.at) && message.at >= 0);
+      (!stored || Number.isFinite(message.at) && message.at >= 0) &&
+      (message.images == null || (message.role === 'user' && protocol.normalizeImages(message.images).ok));
   });
+}
+
+// 消息里的图片统一走协议层校验并只保留必要字段；无图片时不写入 images 字段。
+function cleanImages(images) {
+  if (images == null) return undefined;
+  const normalized = protocol.normalizeImages(images);
+  return normalized.ok && normalized.images.length ? normalized.images : undefined;
+}
+
+function trimImages(messages) {
+  let total = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const images = messages[i].images;
+    if (!images) continue;
+    const size = images.reduce(function (sum, image) { return sum + image.data.length; }, 0);
+    if (total + size > MAX_SESSION_IMAGE_CHARS) { delete messages[i].images; continue; }
+    total += size;
+  }
+  return messages;
 }
 
 function validSession(session) {
@@ -75,10 +98,13 @@ module.exports = function (ipcMain, options) {
     const history = value.sessions.filter(session => validSession(session) && session.messages.length);
     sessions = sortRecent(history).slice(0, MAX_SESSIONS).map(function (session) {
       const { id, title, agent, model, documentPath, createdAt, updatedAt } = session;
-      const messages = session.messages.slice(-MAX_MESSAGES).map(function ({ role, text, at }) {
-        return { role, text: truncate(text), at };
+      const messages = session.messages.slice(-MAX_MESSAGES).map(function ({ role, text, at, images }) {
+        const message = { role, text: truncate(text), at };
+        const kept = role === 'user' ? cleanImages(images) : undefined;
+        if (kept) message.images = kept;
+        return message;
       });
-      return { id, title, agent, model, documentPath, createdAt, updatedAt, messages };
+      return { id, title, agent, model, documentPath, createdAt, updatedAt, messages: trimImages(messages) };
     });
     return sessions;
   }
@@ -155,11 +181,16 @@ module.exports = function (ipcMain, options) {
 
     const now = Math.max(Date.now(), current ? current.updatedAt : 0);
     const prior = current || emptySession(now);
-    const additions = messages.slice(-MAX_MESSAGES).map(({ role, text }) => ({ role, text: truncate(text), at: now }));
+    const additions = messages.slice(-MAX_MESSAGES).map(function ({ role, text, images }) {
+      const message = { role, text: truncate(text), at: now };
+      const kept = role === 'user' ? cleanImages(images) : undefined;
+      if (kept) message.images = kept;
+      return message;
+    });
     // 每次只收完整轮次，200 条的偶数上限会整对裁剪。
     const session = { ...prior, agent, model, documentPath, updatedAt: now,
-      title: prior.title || (prior.messages[0] || messages[0]).text.slice(0, 40),
-      messages: prior.messages.concat(additions).slice(-MAX_MESSAGES) };
+      title: prior.title || ((prior.messages[0] || messages[0]).text || '图片对话').slice(0, 40),
+      messages: trimImages(prior.messages.concat(additions).slice(-MAX_MESSAGES)) };
     put(session);
     if (current && current === draft) draft = null;
     const ids = seen || new Set();

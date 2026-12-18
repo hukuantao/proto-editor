@@ -23,8 +23,7 @@ function guest() { return webContents.getAllWebContents().find(item => item.getT
 
 if (!phase) {
   app.whenReady().then(function () {
-    const tmp = path.join(root, '.tmp'); fs.mkdirSync(tmp, { recursive: true });
-    const directory = fs.mkdtempSync(path.join(tmp, 'custom-components-electron-'));
+    const directory = require('./temp-profile').createTempProfile('custom-components-electron-');
     fs.writeFileSync(path.join(directory, 'prototype.html'), '<!doctype html><html><head><style>.business{color:rgb(51,68,85)} #drop{width:400px;height:180px;border:1px solid black;margin-top:20px}</style></head><body>' +
       '<button id="one" class="business pe-hover pe-example" data-pe-kind="button" data-keep="1">第一个<span class="pe-inner business" data-pe-test="x">内部</span></button>' +
       '<button id="two" class="business pe-selected" data-pe-kind="button">第二个</button><div id="drop"></div></body></html>');

@@ -11,5 +11,8 @@ Object.keys(env).forEach(function (name) { if (name.toUpperCase() === 'ELECTRON_
 var result = spawnSync(process.execPath, [require.resolve('electron-builder/cli.js'), '--win', 'nsis', '--x64', '--publish', 'never'].concat(process.argv.slice(2)), {
   cwd: path.resolve(__dirname, '..'), env: env, stdio: 'inherit'
 });
+try {
+  fs.rmSync(buildTempDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+} catch (e) { console.warn('清理打包临时目录失败：' + e.message); }
 if (result.error) console.error('Windows 打包失败：' + result.error.message);
 process.exitCode = result.status === null ? 1 : result.status;

@@ -1,4 +1,4 @@
-﻿/* 真实 Electron 验证原型 translate 的优先级、拖动与保存重放。 */
+/* 真实 Electron 验证原型 translate 的优先级、拖动与保存重放。 */
 'use strict';
 
 var assert = require('assert/strict');
@@ -7,9 +7,7 @@ var path = require('path');
 var electron = require('electron');
 var app = electron.app;
 var root = path.resolve(__dirname, '../..');
-var tempRoot = path.join(root, '.tmp');
-fs.mkdirSync(tempRoot, { recursive: true });
-var workDir = fs.mkdtempSync(path.join(tempRoot, 'translate-priority-'));
+var workDir = require('./temp-profile').createTempProfile('translate-priority-');
 var prototype = path.join(workDir, 'prototype.html');
 
 // 两个元素的可见初始位移相同，其中一个的内联声明被样式表覆盖。

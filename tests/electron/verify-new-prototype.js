@@ -3,12 +3,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
 const { app, BrowserWindow, dialog, Menu } = require('electron');
 const root = path.resolve(__dirname, '../..');
-const tempRoot = path.join(root, '.tmp');
-fs.mkdirSync(tempRoot, { recursive: true });
-const workDir = fs.mkdtempSync(path.join(tempRoot, 'new-prototype-electron-'));
+const workDir = require('./temp-profile').createTempProfile('new-prototype-electron-');
 const filesDir = path.join(workDir, 'files');
 fs.mkdirSync(filesDir);
 app.setPath('userData', workDir);
@@ -29,10 +26,7 @@ async function waitFor(label, predicate) {
 }
 function cleanup(code) {
   for (const win of BrowserWindow.getAllWindows()) win.destroy();
-  // Windows 上 Chromium 仍占用 userData，等待 Electron 退出后清理。
-  const script = 'const fs=require("fs");const p=+process.argv[1],d=process.argv[2];const t=setInterval(()=>{try{process.kill(p,0)}catch(e){clearInterval(t);fs.rmSync(d,{recursive:true,force:true,maxRetries:10,retryDelay:200})}},100)';
-  const cleaner = spawn('node', ['-e', script, String(process.pid), workDir], { detached: true, stdio: 'ignore' });
-  cleaner.unref();
+  // 用户目录由 temp-profile 在进程退出后清理。
   app.exit(code);
 }
 require(path.join(root, 'main.js'));

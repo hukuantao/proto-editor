@@ -147,8 +147,11 @@ async function createPanel(t, apiOptions, hostOptions) {
 
 test('无选中元件时面板入口可打开创建浮层，Esc 恢复编辑提示', async t => {
   const { aiPanel, calls, get, key, quick, document } = await createPanel(t);
-  // 合并后「新会话」固定在页签头部（#ai-new-session）；没有会话接口时不渲染历史会话入口。
+  // 没有会话接口时不渲染历史会话入口与弹窗；页签头部的「新会话」仍只清空当前页签。
   assert.equal(get('ai-session-list'), null);
+  assert.equal(get('ai-sessions'), null);
+  assert.equal(get('ai-session-mask'), null);
+  assert.ok(get('ai-new-session'));
   get('ai-create').click();
   assert.equal(calls.tabs, 1);
   assert.equal(quick.hidden, false);
@@ -168,17 +171,26 @@ test('创建模式格式错误重试一次，成功后保存打开、保留日�
     listSessions: async () => { sessionLists++; return { ok: true, sessions: [session] }; },
     loadSession: async () => { sessionChanges++; return { ok: true, session }; },
     newSession: async () => { sessionChanges++; return { ok: true }; },
-    deleteSession: async () => { sessionChanges++; return { ok: true }; },
+    deleteSession: async () => { sessionChanges++; return { ok: true, deleted: true }; },
     appendSession: async () => { appends++; }
   });
-  function selectOldSession() {
-    const select = get('ai-session-list');
-    select.value = session.id;
-    select.dispatchEvent(new select.ownerDocument.defaultView.Event('change'));
+  const dialog = get('ai-session-mask');
+  const sessionRow = () => get('ai-session-list').querySelector('li[data-session-id="' + session.id + '"]');
+  const activeSessionId = () => {
+    const active = get('ai-session-list').querySelector('.ai-session-item.is-active');
+    return active ? active.getAttribute('data-session-id') : '';
+  };
+  async function openSessions() { get('ai-sessions').click(); await flush(); assert.equal(dialog.hidden, false); }
+  async function selectOldSession() {
+    const row = sessionRow();
+    assert.ok(row, '历史会话弹窗应列出旧会话');
+    row.querySelector('.ai-session-open').click();
+    await flush();
   }
-  selectOldSession();
-  await flush();
-  assert.equal(get('ai-session-list').value, session.id);
+  await openSessions();
+  await selectOldSession();
+  assert.equal(activeSessionId(), session.id);
+  assert.equal(dialog.hidden, true, '选中历史会话后关闭弹窗');
   aiPanel.openCreate();
   await submit();
   assert.equal(calls.runs.length, 1);
@@ -186,11 +198,13 @@ test('创建模式格式错误重试一次，成功后保存打开、保留日�
   assert.doesNotMatch(calls.runs[0].prompt, /旧编辑/);
   assert.equal(aiPanel.phase(), 'running');
   get('ai-new-session').click();
-  get('ai-session-delete').click();
-  selectOldSession();
+  await openSessions();
+  sessionRow().querySelector('.ai-session-delete').click();
+  sessionRow().querySelector('.ai-session-open').click();
   assert.equal(await aiPanel.send('编辑请求'), false);
   assert.equal(sessionChanges, 1);
   assert.equal(calls.statuses.at(-1), 'AI 正在生成，请先取消或等待完成');
+  get('ai-session-cancel').click();
   await result('无效');
   assert.equal(calls.runs.length, 2);
   assert.equal(calls.runs[1].mode, 'create');
@@ -201,10 +215,10 @@ test('创建模式格式错误重试一次，成功后保存打开、保留日�
   assert.deepEqual(calls.opened, ['login.html']);
   assert.equal(calls.statuses.at(-1), '已保存：login.html');
   assert.equal(get('ai-create-save').hidden, true);
-  assert.equal(get('ai-session-list').value, '');
+  assert.equal(activeSessionId(), '', '保存并打开新原型后复位当前会话');
   assert.match(get('ai-log').textContent, /已生成登录页/);
   assert.equal(appends, 0);
-  assert.equal(sessionLists, 2);
+  assert.equal(sessionLists, 4);
 });
 
 test('第二次无效回复结束创建并记录原始回复前 500 字', async t => {

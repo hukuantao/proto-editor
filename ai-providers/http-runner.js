@@ -24,6 +24,7 @@ function isTerminal(raw) {
 function scrubText(text, key) { return key && typeof text === 'string' ? text.split(key).join('***') : text; }
 function cleanEvent(event, key) {
   if (event.type === 'progress') return Object.assign({}, event, { text: scrubText(event.text, key) });
+  if (event.type === 'delta') return Object.assign({}, event, { text: scrubText(event.text, key) });
   if (event.type === 'error') return Object.assign({}, event, { message: scrubText(event.message, key) });
   return event;
 }
@@ -73,7 +74,7 @@ module.exports = function createRunner(deps) {
     if (provider.protocol === 'anthropic') return [setting === 'off' ? 'off' : 'tool'];
     return [setting];
   }
-  async function readStream(response, proto, label, progress) {
+  async function readStream(response, proto, label, progress, onDelta) {
     const parser = createSseParser(), stream = proto.createStream();
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let done = false;
@@ -81,6 +82,7 @@ module.exports = function createRunner(deps) {
       for (const raw of items) {
         const step = stream.feed(raw);
         if (step.error) return step.error;
+        if (typeof stream.takeDeltas === 'function') stream.takeDeltas().forEach(function (delta) { onDelta(delta.channel, delta.text); });
         if (isTerminal(raw)) done = true;
         if (stream.received() > MAX_CHARS) return { code: 'too-large', message: '响应过大，已中止' };
       }
@@ -129,7 +131,7 @@ module.exports = function createRunner(deps) {
     async function attempt() {
       for (let i = 0; i < levels.length; i++) {
         const spec = proto.buildChat({ baseUrl: provider.baseUrl, key: options.key, model: options.model, prompt: options.prompt,
-          schema: options.schema, level: levels[i], params: provider.params, stream: provider.params.stream });
+          schema: options.schema, level: levels[i], params: provider.params, stream: provider.params.stream, images: options.images });
         let response;
         try { response = await send(spec, controller.signal); }
         catch (e) { return Object.assign({ type: 'error' }, classifyNetwork(e, provider.baseUrl)); }
@@ -143,7 +145,8 @@ module.exports = function createRunner(deps) {
           return Object.assign({ type: 'error' }, classifyStatus(response.status, body, provider.name, options.key));
         }
         if (auto) levelCache.set(cacheKey, levels[i]);
-        return provider.params.stream && response.body ? readStream(response, proto, label, progress) : readJson(response, proto, options.key);
+        const onDelta = function (channel, text) { emit({ type: 'delta', channel: channel, text: text }); };
+        return provider.params.stream && response.body ? readStream(response, proto, label, progress, onDelta) : readJson(response, proto, options.key);
       }
       return { type: 'error', code: 'agent', message: '服务商拒绝了所有输出格式' };
     }

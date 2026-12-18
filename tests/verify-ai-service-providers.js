@@ -20,7 +20,7 @@ function waitTerminal(events, id, ms) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     (function poll() {
-      const hit = events.find(e => e.requestId === id && e.type !== 'progress');
+      const hit = events.find(e => e.requestId === id && e.type !== 'progress' && e.type !== 'delta');
       if (hit) return resolve(hit);
       if (Date.now() - started > (ms || 10000)) return reject(new Error('等待 AI 事件超时'));
       setTimeout(poll, 20);
@@ -61,7 +61,7 @@ function hang() {
   assert.deepStrictEqual(await s.handlers['ai-cancel']('trusted', { requestId: run.requestId }), { ok: true });
   assert.strictEqual(pending.signal.aborted, true);
   await new Promise(r => setTimeout(r, 30));
-  assert.deepStrictEqual(s.events.filter(e => e.requestId === run.requestId && e.type !== 'progress').map(e => e.code), ['cancelled']);
+  assert.deepStrictEqual(s.events.filter(e => e.requestId === run.requestId && e.type !== 'progress' && e.type !== 'delta').map(e => e.code), ['cancelled']);
 
   // 超时：中止请求并报 timeout。
   assert.strictEqual((await s.handlers['ai-save-settings']('trusted', { timeoutMs: 1000 })).ok, true);
@@ -145,7 +145,7 @@ function hang() {
     assert.strictEqual(reply.ok, true, reply.error);
     await sleep(50);
     assert.strictEqual(seq[0], 'reply', 'ai-run 的回复必须先于任何事件');
-    const terminal = seq.filter(e => typeof e === 'object' && e.requestId === reply.requestId && e.type !== 'progress');
+    const terminal = seq.filter(e => typeof e === 'object' && e.requestId === reply.requestId && e.type !== 'progress' && e.type !== 'delta');
     assert.deepStrictEqual(terminal.map(e => [e.type, e.code]), [['error', 'network']], '只发一个终态事件');
     assert.ok(!JSON.stringify(seq).includes('sk-sync-0003'), '事件不含 Key');
 
@@ -154,7 +154,7 @@ function hang() {
     const again = await handlers2['ai-run']('trusted', { target: target2, mode: 'edit', prompt: 'x' });
     assert.strictEqual(again.ok, true, again.code + ' ' + again.error);
     await sleep(50);
-    assert.strictEqual(seq.filter(e => typeof e === 'object' && e.type !== 'progress').length, 1, '第二次运行也只有一个终态');
+    assert.strictEqual(seq.filter(e => typeof e === 'object' && e.type !== 'progress' && e.type !== 'delta').length, 1, '第二次运行也只有一个终态');
 
     // 回复前取消：延后启动时发现已结束，不发起请求，只发一次 cancelled。
     fetchMode = 'hang';
@@ -164,7 +164,7 @@ function hang() {
     assert.deepStrictEqual(await handlers2['ai-cancel']('trusted', { requestId: third.requestId }), { ok: true });
     await sleep(50);
     assert.strictEqual(fetchCount, before, '回复前取消不发起请求');
-    assert.deepStrictEqual(seq.filter(e => typeof e === 'object' && e.requestId === third.requestId && e.type !== 'progress').map(e => e.code), ['cancelled']);
+    assert.deepStrictEqual(seq.filter(e => typeof e === 'object' && e.requestId === third.requestId && e.type !== 'progress' && e.type !== 'delta').map(e => e.code), ['cancelled']);
   }
   console.log('AI 服务商主进程服务检查通过');
 })().catch(e => { console.error(e); process.exit(1); });

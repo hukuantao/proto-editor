@@ -9,13 +9,13 @@ function feed(adapter, fixture, code, stderr) {
   events.push(...parser.end(code, stderr || ''));
   return events;
 }
-function terminal(events) { return events.filter(e => e.type !== 'progress'); }
+function terminal(events) { return events.filter(e => e.type !== 'progress' && e.type !== 'delta'); }
 
 const schema = { type: 'object' };
 const claudeArgs = claude.buildArgs({ schema, schemaFile: '', workDir: 'W' });
 assert.deepStrictEqual(claudeArgs, ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '',
   '--strict-mcp-config', '--setting-sources', 'user,project', '--settings', '{"disableAllHooks":true}',
-  '--disable-slash-commands', '--no-session-persistence',
+  '--disable-slash-commands', '--no-session-persistence', '--include-partial-messages',
   '--json-schema', '{"type":"object"}']);
 assert.deepStrictEqual(claude.buildArgs({ schema, schemaFile: '', workDir: 'W', model: 'opus' }),
   claudeArgs.concat(['--model', 'opus']));
@@ -35,11 +35,26 @@ assert.strictEqual(codex.needsSchemaFile, true);
 
 let events = feed(claude, 'claude-auth-fail.jsonl', 1);
 assert.deepStrictEqual(terminal(events), [{ type: 'error', code: 'auth', message: 'Not logged in · Please run /login' }], 'is_error 优先于 subtype');
+assert.deepStrictEqual(events.filter(e => e.type === 'delta'), [{ type: 'delta', channel: 'text', text: 'Not logged in · Please run /login' }], '无流式事件时回退 assistant 文本');
 events = feed(claude, 'claude-success.jsonl', 0);
 assert.deepStrictEqual(terminal(events), [{ type: 'result', data: { message: '已改为圆角', patches: [] } }]);
 assert.ok(events.some(e => e.type === 'progress'));
-// 没有 structured_output 时退回 result 文本。
+// 流式事件：文本与思考过程分别转成 delta，已流式输出过的文本不再从 assistant 事件重复发送。
 let parser = claude.createParser();
+assert.deepStrictEqual(parser.line('{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"先想一想"}}}'),
+  [{ type: 'delta', channel: 'thinking', text: '先想一想' }]);
+assert.deepStrictEqual(parser.line('{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"好的"}}}'),
+  [{ type: 'delta', channel: 'text', text: '好的' }]);
+assert.deepStrictEqual(parser.line('{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"先想一想"},{"type":"text","text":"好的"}]}}'),
+  [{ type: 'progress', text: 'Claude Code 生成中' }], '已有流式增量时不重复发 delta');
+parser = claude.createParser();
+assert.deepStrictEqual(parser.line('{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"想"},{"type":"text","text":"说"}]}}'),
+  [{ type: 'progress', text: 'Claude Code 生成中' }, { type: 'delta', channel: 'thinking', text: '想' }, { type: 'delta', channel: 'text', text: '说' }], '没有流式事件时从 assistant 内容回退');
+parser = codex.createParser();
+assert.deepStrictEqual(parser.line('{"type":"item.completed","item":{"type":"reasoning","text":"思考内容"}}'),
+  [{ type: 'progress', text: 'Codex 思考中' }, { type: 'delta', channel: 'thinking', text: '思考内容' }]);
+// 没有 structured_output 时退回 result 文本。
+parser = claude.createParser();
 assert.deepStrictEqual(parser.line('{"type":"result","is_error":false,"result":"{\\"message\\":\\"m\\",\\"patches\\":[]}"}'),
   [{ type: 'result', data: '{"message":"m","patches":[]}' }]);
 assert.deepStrictEqual(parser.end(0, ''), [], '已终止后 end 不再产生事件');

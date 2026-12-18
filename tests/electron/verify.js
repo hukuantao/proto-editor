@@ -4,8 +4,8 @@ const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
-// Electron 与 jsdom 各用独立样例，避免两个入口同时运行时覆盖 HTML。
-const DIR = path.join(__dirname, '../..', '.verify', 'electron');
+// 测试用户目录在进程退出后由 temp-profile 自动清理。
+const DIR = require('./temp-profile').createTempProfile('electron-verify-');
 const TEST_HTML = path.join(DIR, 'case.html');
 
 const BS = String.fromCharCode(92);

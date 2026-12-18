@@ -70,6 +70,11 @@ module.exports = function (ipcMain, options) {
       emit(Object.assign({ requestId: id }, result));
     };
     entry.deliver = function (result) {
+      // 流式增量只用于界面实时展示，不结束请求；请求结束后到达的增量一律丢弃。
+      if (result.type === 'delta') {
+        if (active === entry && !entry.finished) emit({ requestId: id, type: 'delta', channel: result.channel, text: result.text });
+        return;
+      }
       if (result.type !== 'progress') { entry.finish(result); return; }
       if (active === entry && !entry.finished) emit({ requestId: id, type: 'progress', text: result.text });
     };
@@ -81,19 +86,30 @@ module.exports = function (ipcMain, options) {
   }
 
   // model 为本机 agent 的模型名，缺省或空串表示使用 CLI 默认模型；timeoutMs 按模式取常规或整页超时。
-  function startCli(id, agentId, model, schema, prompt, timeoutMs) {
+  function startCli(id, agentId, model, schema, prompt, timeoutMs, images) {
     const adapter = adapters[agentId];
     const target = resolveAgent(agentId);
     if (!target) return { ok: false, code: 'missing', error: adapter.label + ' 未安装或不在 PATH 中' };
+    const imageList = Array.isArray(images) ? images : [];
+    if (imageList.length && !adapter.imageInput) return { ok: false, code: 'image', error: adapter.label + ' 不支持图片输入' };
     const root = path.join(options.app.getPath('userData'), 'ai-work');
     const workDir = path.join(root, id), schemaFile = path.join(root, id + '.schema.json');
+    let imageFiles = [];
     try {
       fs.mkdirSync(workDir, { recursive: true });
       if (adapter.needsSchemaFile) fs.writeFileSync(schemaFile, JSON.stringify(schema), 'utf8');
+      // Codex 只接受本地图片文件：按顺序写入本次调用的临时工作目录，随工作目录一起清理。
+      if (imageList.length && adapter.imageInput === 'file') {
+        imageFiles = imageList.map(function (image, index) {
+          const file = path.join(workDir, 'image-' + (index + 1) + '.' + protocol.imageExt(image.mediaType));
+          fs.writeFileSync(file, Buffer.from(image.data, 'base64'));
+          return file;
+        });
+      }
     } catch (e) { return { ok: false, code: 'spawn', error: '无法创建 AI 工作目录：' + e.message }; }
     let child;
     try {
-      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir, model: model })), {
+      child = spawn(target.command, target.args.concat(adapter.buildArgs({ schema: schema, schemaFile: schemaFile, workDir: workDir, model: model, images: imageList, imageFiles: imageFiles })), {
         cwd: workDir, env: childEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (e) {
       removeQuietly(workDir); removeQuietly(schemaFile);
@@ -134,11 +150,12 @@ module.exports = function (ipcMain, options) {
       cleanup();
     });
     child.stdin.on('error', function () { /* 进程提前退出时写入 stdin 会报错，由 close 事件统一处理。 */ });
-    child.stdin.end(prompt, 'utf8');
+    const input = typeof adapter.buildInput === 'function' ? adapter.buildInput({ prompt: prompt, images: imageList }) : prompt;
+    child.stdin.end(input, 'utf8');
     return { ok: true, requestId: id };
   }
 
-  function startProvider(id, provider, model, schema, prompt, timeoutMs) {
+  function startProvider(id, provider, model, schema, prompt, timeoutMs, images) {
     if (!runner) return { ok: false, code: 'spawn', error: UNSUPPORTED };
     const entry = track(id, provider.name + ' · ' + model, timeoutMs);
     let handle = null, cancelRequested = false;
@@ -152,7 +169,7 @@ module.exports = function (ipcMain, options) {
     setImmediate(function () {
       if (cancelRequested || entry.finished) { entry.finish({ type: 'error', code: 'cancelled', message: '已取消' }); return; }
       try {
-        handle = runner.chat({ provider: provider, key: store.getKey(provider.id), model: model, prompt: prompt, schema: schema,
+        handle = runner.chat({ provider: provider, key: store.getKey(provider.id), model: model, prompt: prompt, schema: schema, images: images,
           onEvent: function (event) { entry.deliver(event); } });
       } catch (e) {
         // 同步异常不带原始信息，避免错误文本中夹带 Key；详细分类由 onFinish 写入日志。
@@ -204,12 +221,15 @@ module.exports = function (ipcMain, options) {
     let schema;
     try { schema = protocol.schemaFor(payload.mode); } catch (e) { return { ok: false, code: 'mode', error: e.message }; }
     if (typeof payload.prompt !== 'string' || !payload.prompt || payload.prompt.length > 400000) return { ok: false, code: 'prompt', error: '提示词为空或过长' };
+    const normalizedImages = protocol.normalizeImages(payload.images);
+    if (!normalizedImages.ok) return { ok: false, code: 'image', error: normalizedImages.error };
+    const images = normalizedImages.images;
     // 新建原型生成整页 HTML，用整页超时；改元件用常规超时。两类目标一致。
     const settings = store.load();
     const timeoutMs = payload.mode === 'create' ? settings.wholePageTimeoutMs : settings.timeoutMs;
     const id = crypto.randomBytes(8).toString('hex');
-    return provider ? startProvider(id, provider, target.model, schema, payload.prompt, timeoutMs)
-      : startCli(id, target.id, target.model, schema, payload.prompt, timeoutMs);
+    return provider ? startProvider(id, provider, target.model, schema, payload.prompt, timeoutMs, images)
+      : startCli(id, target.id, target.model, schema, payload.prompt, timeoutMs, images);
   });
 
   ipcMain.handle('ai-cancel', async function (event, payload) {

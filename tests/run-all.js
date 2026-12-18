@@ -12,6 +12,25 @@ if (mode !== 'offline' && mode !== 'live') {
 
 var live = mode === 'live';
 var testDir = live ? path.join(__dirname, 'electron') : __dirname;
+var tempRoot = path.join(__dirname, '..', '.tmp');
+
+// 兜底清理异常中断遗留的临时用户目录，避免 Chromium 缓存长期堆积。
+function cleanupStaleTempDirs() {
+  var maxAge = 24 * 60 * 60 * 1000;
+  var entries;
+  try { entries = fs.readdirSync(tempRoot, { withFileTypes: true }); } catch (e) { return; }
+  var now = Date.now();
+  entries.forEach(function (entry) {
+    if (!entry.isDirectory()) return;
+    var target = path.join(tempRoot, entry.name);
+    try {
+      if (now - fs.statSync(target).mtimeMs < maxAge) return;
+      fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch (e) { /* 正在使用的目录跳过 */ }
+  });
+}
+
+cleanupStaleTempDirs();
 var files = fs.readdirSync(testDir, { withFileTypes: true }).filter(function (entry) {
   return entry.isFile() && /^verify(?:-.+)?\.js$/.test(entry.name);
 }).map(function (entry) { return entry.name; }).sort();
@@ -52,4 +71,5 @@ files.forEach(function (file) {
 
 console.log('\n' + (live ? 'Electron 测试' : '离线测试') +
   '汇总：通过 ' + (files.length - failed) + ' 项，失败 ' + failed + ' 项');
+cleanupStaleTempDirs();
 process.exitCode = failed ? 1 : 0;

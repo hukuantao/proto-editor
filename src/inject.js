@@ -470,7 +470,8 @@
         ancestors: selectionAncestors(target).map(function (item) { return item.label; }) });
     }
     var outline = [];
-    aiOutline(document.body, 0, outline);
+    // scope 为 selected 时只带所选元件，不再附带整页大纲。
+    if (cmd.scope !== 'selected') aiOutline(document.body, 0, outline);
     var theme = null;
     try { theme = readPrototypeTheme(); } catch (e) { theme = null; }
     return { ok: true, refs: refs, context: { title: document.title || '', selected: selected, outline: outline, cssVariables: aiCssVariables(), theme: theme } };

@@ -2312,7 +2312,7 @@
       document: document, mount: $('inspector-ai'), quickMount: $('ai-quick'), protocol: window.PEAiProtocol, targets: window.PEAiTargets, api: api.ai,
       host: {
         getDocumentKey: function () { return (state.path || '') + '|' + (activeGuestSession || ''); },
-        requestContext: function (sel) { return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors }, 'pe-ai-result', AI_REQUEST_TIMEOUT); },
+        requestContext: function (sel, scope) { return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors, scope: scope || 'auto' }, 'pe-ai-result', AI_REQUEST_TIMEOUT); },
         preview: function (patches, previewId) {
           return historyRequest({ cmd: 'ai-preview', patches: patches, previewId: previewId }, 'pe-ai-result', AI_REQUEST_TIMEOUT).then(function (result) {
             // 超时：guest 可能已应用补丁，补发撤销清理（guest 按序处理；未应用时 id 不存在，只回 ok:false，不改动历史）。

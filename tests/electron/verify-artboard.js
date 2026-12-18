@@ -7,9 +7,7 @@ const path = require('path');
 const { app, BrowserWindow, dialog, webContents } = require('electron');
 
 const root = path.resolve(__dirname, '../..');
-const tempRoot = path.join(root, '.tmp');
-fs.mkdirSync(tempRoot, { recursive: true });
-const workDir = fs.mkdtempSync(path.join(tempRoot, 'artboard-electron-'));
+const workDir = require('./temp-profile').createTempProfile('artboard-electron-');
 const prototype = path.join(workDir, 'responsive.html');
 fs.copyFileSync(path.join(root, 'tests/fixtures/artboard-responsive.html'), prototype);
 app.setPath('userData', workDir);

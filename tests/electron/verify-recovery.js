@@ -6,9 +6,7 @@ const path = require('path');
 const cp = require('child_process');
 const { app } = require('electron');
 const root = path.resolve(__dirname, '../..');
-const tmp = path.join(root, '.tmp');
-fs.mkdirSync(tmp, { recursive: true });
-const dir = fs.mkdtempSync(path.join(tmp, 'recovery-crash-'));
+const dir = require('./temp-profile').createTempProfile('recovery-crash-');
 const children = [];
 fs.writeFileSync(path.join(dir, 'prototype.html'), '<!doctype html><html><body><p id="first">原文一</p><p id="second">原文二</p></body></html>');
 
