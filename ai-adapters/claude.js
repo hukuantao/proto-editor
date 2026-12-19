@@ -3,12 +3,57 @@
  * 设置来源必须包含 user：用户在 ~/.claude/settings.json 的 env 里配置的凭据（第三方网关的 token / base url）
  * 只有加载用户级设置才能生效，否则会报「Not logged in」。加载用户设置的同时用 disableAllHooks 关闭
  * 用户和插件的 hooks，避免它们在无头调用里执行；也不能用 --bare，它不读取 OAuth 登录。 */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 exports.id = 'claude';
 exports.label = 'Claude Code';
 exports.command = 'claude';
 exports.needsSchemaFile = false;
 exports.imageInput = 'inline';
 exports.models = [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku' }];
+// Claude CLI 没有列出模型的命令：从用户级 settings.json 读取模型别名映射（env 里的
+// ANTHROPIC_DEFAULT_<ALIAS>_MODEL）和 modelSettings 里配置的模型名，作为该 CLI 当前可用的模型列表。
+// 读不到或解析失败时回退到静态预设。
+exports.listModels = function (options) {
+  options = options || {};
+  const home = options.homeDir || os.homedir();
+  const read = options.readFile || function (file) { return fs.readFileSync(file, 'utf8'); };
+  let settings = null;
+  try { settings = JSON.parse(read(path.join(home, '.claude', 'settings.json'))); } catch (e) { settings = null; }
+  if (!settings || typeof settings !== 'object') return exports.models.slice();
+  const env = settings.env && typeof settings.env === 'object' ? settings.env : {};
+  const resolved = {};
+  Object.keys(env).forEach(function (key) {
+    const match = /^ANTHROPIC_DEFAULT_([A-Z0-9]+)_MODEL$/.exec(key);
+    if (match && typeof env[key] === 'string' && env[key].trim()) resolved[match[1].toLowerCase()] = env[key].trim();
+  });
+  const order = ['opus', 'sonnet', 'haiku', 'fable'];
+  const out = [], seen = {}, usedModel = {};
+  function aliasLabel(alias) {
+    const name = alias.charAt(0).toUpperCase() + alias.slice(1);
+    return resolved[alias] ? name + ' · ' + resolved[alias] : name;
+  }
+  function addAlias(alias) {
+    if (seen[alias]) return;
+    seen[alias] = true;
+    if (resolved[alias]) usedModel[resolved[alias]] = true;
+    out.push({ id: alias, label: aliasLabel(alias) });
+  }
+  order.forEach(function (alias) {
+    // fable 是较新的别名，只在设置里明确配置了映射时才列出；其余三个是 CLI 默认支持的别名。
+    if (alias === 'fable' && !resolved.fable) return;
+    addAlias(alias);
+  });
+  Object.keys(resolved).forEach(addAlias);
+  const modelSettings = settings.modelSettings && typeof settings.modelSettings === 'object' ? settings.modelSettings : {};
+  Object.keys(modelSettings).forEach(function (id) {
+    if (seen[id] || usedModel[id]) return;
+    seen[id] = true;
+    out.push({ id: id, label: id });
+  });
+  return out.length ? out : exports.models.slice();
+};
 exports.buildArgs = function (options) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '',
     '--strict-mcp-config', '--setting-sources', 'user,project', '--settings', '{"disableAllHooks":true}',

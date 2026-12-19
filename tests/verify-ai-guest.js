@@ -27,6 +27,12 @@ assert.ok(ctx.context.outline.some(line => /^div#card\.card/.test(line)));
 assert.ok(ctx.context.outline.some(line => /^  button#btn\.primary 「提交」/.test(line)));
 assert.ok(!ctx.context.outline.some(line => /script/.test(line)));
 assert.deepStrictEqual(ask({ cmd: 'ai-context', request: 'c2', selector: '#missing' }), { request: 'c2', ok: false, error: '所选元件已失效，请重新选择' });
+// 未选中元件时只返回页面大纲，不读取任何选中元件。
+const outlineOnly = ask({ cmd: 'ai-context', request: 'c3', selectors: [], scope: 'auto' });
+assert.strictEqual(outlineOnly.ok, true);
+assert.deepStrictEqual(outlineOnly.context.selected, []);
+assert.deepStrictEqual(outlineOnly.refs, {});
+assert.ok(outlineOnly.context.outline.some(line => /^div#card\.card/.test(line)));
 
 const preview = ask({ cmd: 'ai-preview', request: 'p1', previewId: 'ai-test-1', patches: [
   { type: 'style', selector: '#btn', css: { 'border-radius': '12px' }, important: true },

@@ -8,7 +8,7 @@ const AiPanel = require('../src/ai-panel');
 const dom = new JSDOM('<div id="ai"></div><div id="quick" hidden></div>');
 const doc = dom.window.document;
 const tick = () => new Promise(r => setTimeout(r, 0));
-const calls = { run: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [], pendingChanged: [], confirm: [], openSettings: [] };
+const calls = { run: [], context: [], preview: [], discard: [], commit: [], status: [], cancel: [], saved: [], pendingChanged: [], confirm: [], openSettings: [] };
 let pendingChoice = 'cancel', runCount = 0, onDiscard = null;
 // 模拟主进程：同一时刻只允许一个请求，第二次 run 返回 busy；failRunOnce 让下一次 run 启动失败。
 let simulateMain = false, mainActive = false, failRunOnce = false, mainPanel = null;
@@ -62,7 +62,12 @@ const api = {
 };
 const host = {
   getDocumentKey: () => documentKey,
-  requestContext: async () => ({ ok: true, refs: { r1: '#btn', r2: '#tip' }, context: { selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>' }] } }),
+  requestContext: async (sel, scope) => {
+    calls.context.push({ sel, scope });
+    return sel
+      ? { ok: true, refs: { r1: '#btn', r2: '#tip' }, context: { selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>' }] } }
+      : { ok: true, refs: {}, context: { selected: [], outline: ['button#btn 「提交」'] } };
+  },
   preview: async (patches, id) => { calls.preview.push({ patches, id }); return { ok: true, undoable: true, results: patches.map((p, index) => ({ index, ok: true, reason: '' })) }; },
   discard: async id => { calls.discard.push(id); if (onDiscard) await onDiscard(); return true; },
   commit: batch => calls.commit.push(batch),
@@ -115,9 +120,13 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   sessionClose.click();
   assert.strictEqual(sessionMask.hidden, true, '关闭按钮关闭弹窗');
 
-  assert.strictEqual(await panel.send('改成圆角'), false);
-  assert.strictEqual(calls.status.at(-1), '请先在画布中选择元件');
+  // 未选中元件时仍可对话：显示页面大纲提示，发送按钮可用，范围锁定为页面大纲。
+  assert.strictEqual(doc.getElementById('ai-target').textContent, '未选中元件 · 基于页面大纲对话');
+  assert.strictEqual(doc.getElementById('ai-send').disabled, false, '未选中元件也可发送');
+  assert.strictEqual(doc.getElementById('ai-scope').disabled, true, '未选中元件时范围锁定为页面大纲');
   panel.setSelection({ selector: '#btn', hint: '提交按钮' });
+  assert.strictEqual(doc.getElementById('ai-send').disabled, false);
+  assert.strictEqual(doc.getElementById('ai-scope').disabled, false);
   assert.match(doc.getElementById('ai-target').textContent, /提交按钮/);
 
   assert.strictEqual(await panel.send('改成圆角'), true);
@@ -457,7 +466,14 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   await selectSession(other.id);
   assert.match(doc.getElementById('ai-log').textContent, /用户：另一页需求[\s\S]*另一页结果/);
   assert.strictEqual(calls.status.at(-1), '已切换到其它原型的会话，请重新在画布中选择元件');
-  assert.strictEqual(await panel.send('旧选择不得复用'), false);
+  // 切换会话后旧选区不保留；未选中元件时仍可对话，基于页面大纲而不是旧选区。
+  assert.strictEqual(await panel.send('旧选择不得复用'), true);
+  assert.strictEqual(doc.getElementById('ai-target').textContent, '未选中元件 · 基于页面大纲对话', '旧选区不得复用');
+  assert.deepStrictEqual(calls.context.at(-1), { sel: null, scope: 'auto' });
+  assert.doesNotMatch(calls.run.at(-1).prompt, /data-ref=\\"r1\\"/, '旧选区不进入上下文');
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '好的', patches: [] } });
+  await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'idle');
   await openSessions();
   clickDelete(other.id); await tick(); await tick();
   assert.deepStrictEqual(sessionCalls.delete, [removable.id, other.id]);

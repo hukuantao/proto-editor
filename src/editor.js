@@ -1187,6 +1187,10 @@
       renderBreadcrumb(state.selected);
     } else if (ch === 'pe-position') {
       updatePosition(d);
+    } else if (ch === 'pe-selection-rect') {
+      zoomToSelection(d);
+    } else if (ch === 'pe-edge-pan') {
+      edgePanMessage(d);
     } else if (ch === 'pe-interaction-target') {
       if (interactionControls) interactionControls.picked(d);
     } else if (ch === 'pe-placing') {
@@ -1637,6 +1641,28 @@
     applyZoom(); resetPan();
     if (fit < 0.25) setStatus('已缩小至 25%，画板仍大于可视区，可通过平移查看');
   }
+  // 把访客返回的选区包围盒（访客视口 CSS 像素）缩放并居中到画布可视区。
+  function zoomToSelection(rect) {
+    if (!rect || !rect.ok || !(rect.width > 0) || !(rect.height > 0)) { setStatus('请先选中要放大的元件'); return; }
+    var canvas = $('canvas'), pad = 48;
+    var availW = canvas.clientWidth - pad * 2, availH = canvas.clientHeight - pad * 2;
+    if (availW <= 0 || availH <= 0) { setStatus('画布尚未准备好'); return; }
+    var fit = Math.min(availW / rect.width, availH / rect.height);
+    state.zoom = Math.min(4, Math.max(0.25, fit));
+    applyZoom();
+    panOffset.x = canvas.clientWidth / 2 - (rect.x + rect.width / 2) * state.zoom;
+    panOffset.y = canvas.clientHeight / 2 - (rect.y + rect.height / 2) * state.zoom;
+    applyPan();
+  }
+  // 拖拽到视口边缘时按方向平移画布，并回报访客坐标增量，使元件持续跟随指针。
+  function edgePanMessage(dir) {
+    if (!dir || mode !== 'edit' || !state.path) return;
+    var step = 16;
+    var shiftX = dir.x ? dir.x * step : 0, shiftY = dir.y ? dir.y * step : 0;
+    panOffset.x -= shiftX; panOffset.y -= shiftY;
+    applyPan();
+    send({ cmd: 'edge-panned', dx: shiftX, dy: shiftY });
+  }
   $('artboard-size').addEventListener('change', function () {
     artboard = { size: this.value, width: artboard.width, height: artboard.height };
     updateArtboardControls(); persistArtboard(); applyZoom();
@@ -1657,6 +1683,7 @@
   $('btn-zoom-out').addEventListener('click', zoomOut);
   $('btn-zoom-reset').addEventListener('click', zoomReset);
   $('btn-zoom-fit').addEventListener('click', zoomFit);
+  $('btn-zoom-selection').addEventListener('click', function () { send({ cmd: 'selection-rect' }); });
   // 平移覆盖层和画板外的滚轮由宿主接收，原型内的滚轮仍由注入层转发。
   $('canvas').addEventListener('wheel', function (e) {
     if (!e.ctrlKey || !e.deltaY) return;
@@ -2313,7 +2340,10 @@
       document: document, mount: $('inspector-ai'), quickMount: $('ai-quick'), protocol: window.PEAiProtocol, targets: window.PEAiTargets, api: api.ai,
       host: {
         getDocumentKey: function () { return (state.path || '') + '|' + (activeGuestSession || ''); },
-        requestContext: function (sel, scope) { return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors, scope: scope || 'auto' }, 'pe-ai-result', AI_REQUEST_TIMEOUT); },
+        requestContext: function (sel, scope) {
+          sel = sel || {};
+          return historyRequest({ cmd: 'ai-context', selector: sel.selector, selectors: sel.selectors, scope: scope || 'auto' }, 'pe-ai-result', AI_REQUEST_TIMEOUT);
+        },
         preview: function (patches, previewId) {
           return historyRequest({ cmd: 'ai-preview', patches: patches, previewId: previewId }, 'pe-ai-result', AI_REQUEST_TIMEOUT).then(function (result) {
             // 超时：guest 可能已应用补丁，补发撤销清理（guest 按序处理；未应用时 id 不存在，只回 ok:false，不改动历史）。

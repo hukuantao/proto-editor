@@ -6,7 +6,7 @@
   'use strict';
   var LOGIN_HINT = { claude: '请在终端运行 claude 并输入 /login 完成登录后重试', codex: '请在终端运行 codex login 完成登录后重试' };
   var CUSTOM_MODEL = '@custom';
-  var EDIT_QUICK_PLACEHOLDER = '让 AI 修改所选元件，Enter 发送，Esc 关闭';
+  var EDIT_QUICK_PLACEHOLDER = '让 AI 修改元件或提问，Enter 发送，Esc 关闭';
   var CREATE_QUICK_PLACEHOLDER = '描述要创建的原型，Enter 生成，Esc 关闭';
   var ROLE_LABELS = { user: '用户：', assistant: 'AI 助手', system: '系统', error: '出错了' };
   // 输入区的快捷指令：点一下填入输入框，可继续编辑后再发送。
@@ -17,7 +17,7 @@
     // starting：ai-run 回复尚未处理；early 暂存这期间到达的事件；runItem 记录本次运行的目标（用于进度与登录提示）。
     var state = { phase: 'idle', agents: [], groups: [], starting: false, early: [], runItem: null, settings: null, selection: null, history: [], sessionId: '', requestId: '', startedAt: 0,
       lastProgress: '', timer: null, instruction: '', context: null, refs: null, docKey: '', retried: false, message: '', items: [], previewId: '', busy: false, discarding: false, sending: false, pendingNotified: false,
-      quickMode: 'edit', createdHtml: '', stream: null, scope: 'auto', attachments: [], instructionImages: [] };
+      quickMode: 'edit', createdHtml: '', stream: null, scope: 'auto', attachments: [], quickAttachments: [], instructionImages: [] };
     // modelPreferences：本机 CLI agent 的模型偏好；requestSelection：发送时锁定的目标、模式与会话轮次，格式重试沿用。
     var modelPreferences = {}, requestSelection = null;
     var seq = 0, sessionSeq = 0, listSeq = 0, sessionChanging = false, savingCreated = false, sessionMismatch = false;
@@ -111,7 +111,7 @@
     var emptyArt = el('div', 'ai-welcome-art');
     var emptyIcon = iconEl('robot', 26);
     if (emptyIcon) emptyArt.appendChild(emptyIcon);
-    empty.append(emptyArt, el('p', 'ai-welcome-title', '今天想怎么改原型？'), el('p', 'ai-welcome-desc', '描述你想要的修改，AI 会基于所选元件完成调整'));
+    empty.append(emptyArt, el('p', 'ai-welcome-title', '今天想怎么改原型？'), el('p', 'ai-welcome-desc', '描述你想要的修改或问题，AI 会基于所选元件或页面内容回答'));
     var progress = el('div', 'ai-progress'); progress.id = 'ai-progress'; progress.hidden = true;
     var progressText = el('span', 'ai-progress-text'), cancelButton = button('ai-cancel', '取消');
     progress.append(progressText, cancelButton);
@@ -124,7 +124,7 @@
     var pendingHead = el('div', 'ai-pending-head'); pendingHead.append(selectAllBox, pendingTitle);
     pending.append(pendingHead, list, pendingActions);
     var input = el('textarea', 'ai-input'); input.id = 'ai-input'; input.rows = 2;
-    input.placeholder = '描述要对所选元件做的修改，Enter 发送，Shift+Enter 换行';
+    input.placeholder = '描述修改或提问，Enter 发送，Shift+Enter 换行';
     var sendButton = button('ai-send', '', 'primary ai-send');
     sendButton.title = '发送'; sendButton.setAttribute('aria-label', '发送');
     var sendIcon = iconEl('arrowUp', 16);
@@ -175,11 +175,21 @@
       (doc.body || mount).appendChild(sessionMask);
     }
 
-    var quickInput = null;
+    var quickInput = null, quickAttachments = null, quickImageInput = null, quickAttachButton = null;
     if (options.quickMount) {
       quickInput = el('input', 'ai-quick-input'); quickInput.id = 'ai-quick-input'; quickInput.type = 'text';
       quickInput.placeholder = EDIT_QUICK_PLACEHOLDER;
-      options.quickMount.replaceChildren(el('span', 'ai-quick-label', 'AI'), quickInput);
+      // 快捷浮层自己的附件条与选择按钮：AI 新建和 Ctrl+K 都可附带参考图片。
+      quickAttachments = el('div', 'ai-attachments'); quickAttachments.id = 'ai-quick-attachments'; quickAttachments.hidden = true;
+      quickImageInput = el('input'); quickImageInput.id = 'ai-quick-image-input'; quickImageInput.type = 'file';
+      quickImageInput.accept = IMAGE_ACCEPT; quickImageInput.multiple = true; quickImageInput.hidden = true;
+      quickAttachButton = button('ai-quick-attach', '', 'ai-attach');
+      quickAttachButton.title = '添加图片（也可直接粘贴或拖入）'; quickAttachButton.setAttribute('aria-label', '添加图片');
+      var quickAttachIcon = iconEl('image', 16);
+      if (quickAttachIcon) quickAttachButton.appendChild(quickAttachIcon); else quickAttachButton.textContent = '图片';
+      var quickRow = el('div', 'ai-quick-row');
+      quickRow.append(el('span', 'ai-quick-label', 'AI'), quickInput, quickAttachButton, quickImageInput);
+      options.quickMount.replaceChildren(quickRow, quickAttachments);
     }
 
     function currentItem() { return targets.flatten(state.groups).filter(function (i) { return i.key === agentSelect.value; })[0] || null; }
@@ -362,6 +372,8 @@
       if (event.channel === 'thinking') {
         live.thinking += chunk;
         live.bubble.details.hidden = false;
+        // 思考过程先于正文出现：流式思考时自动展开，开始输出正文后再自动收起。
+        live.bubble.details.open = true;
         live.bubble.thinkingBody.textContent = live.thinking;
       } else {
         live.text += chunk;
@@ -373,17 +385,20 @@
     }
     function render() {
       var sel = state.selection;
-      target.textContent = sel && sel.selector ? '目标：' + (sel.hint || sel.selector) + (sel.selectors && sel.selectors.length > 1 ? '（共 ' + sel.selectors.length + ' 个）' : '') : '请先在画布中选择元件';
+      target.textContent = sel && sel.selector ? '目标：' + (sel.hint || sel.selector) + (sel.selectors && sel.selectors.length > 1 ? '（共 ' + sel.selectors.length + ' 个）' : '') : '未选中元件 · 基于页面大纲对话';
       progress.hidden = state.phase !== 'running';
       pending.hidden = state.phase !== 'pending' && state.phase !== 'stale';
       applyButton.hidden = state.phase !== 'pending';
       repreviewButton.hidden = state.phase !== 'stale';
-      sendButton.disabled = state.phase === 'running' || sessionChanging || savingCreated || !agentSelect.value || !(sel && sel.selector);
+      sendButton.disabled = state.phase === 'running' || sessionChanging || savingCreated || !agentSelect.value;
       newSessionButton.disabled = state.phase === 'running' || sessionChanging || savingCreated;
       createSave.hidden = !state.createdHtml || savingCreated;
       createSave.disabled = state.phase === 'running' || sessionChanging;
       updateSessionControls();
-      scopeSelect.disabled = state.phase === 'running';
+      // 未选中元件时只能基于页面大纲对话；恢复选区后回到用户原来选择的范围。
+      var hasSelection = !!(sel && sel.selector);
+      scopeSelect.disabled = state.phase === 'running' || !hasSelection;
+      scopeSelect.value = hasSelection ? state.scope : 'auto';
       syncSelectAll();
     }
     // 「待确认」＝面板处于 pending，且画布上有预览（previewId），或仍有勾选项（正在重建预览）。
@@ -505,6 +520,7 @@
       state.history = session ? session.messages.slice() : [];
       state.message = ''; state.context = null; state.refs = null; state.docKey = '';
       state.attachments = []; renderAttachments();
+      state.quickAttachments = []; renderQuickAttachments();
       sessionMismatch = false;
       clearItems(); log.replaceChildren();
       syncEmpty();
@@ -648,7 +664,7 @@
       var selection = requestSelection;
       var images = selection.images || [];
       // 只发图片、不写文字时补一句占位说明，保证提示词的「用户要求」不为空。
-      var instruction = state.instruction || (images.length ? '请查看附带的图片' : '');
+      var instruction = state.instruction || (images.length ? (selection.mode === 'create' ? '请根据附带的图片创建原型' : '请查看附带的图片') : '');
       var prompt = protocol.buildPrompt({ mode: selection.mode, instruction: instruction, context: state.context, history: state.history, retryError: retryError });
       var previousId = state.requestId;
       state.lastProgress = '';
@@ -660,7 +676,8 @@
       finally { early = state.early; state.early = []; state.starting = false; }
       if (!response || !response.ok) {
         // 启动失败时把图片放回输入区，方便直接重试（消息气泡已保留本次发送记录）。
-        if (images.length && selection.mode === 'edit' && !state.attachments.length) { state.attachments = images.slice(); renderAttachments(); }
+        if (images.length && selection.quick && !state.quickAttachments.length) { state.quickAttachments = images.slice(); renderQuickAttachments(); }
+        else if (images.length && selection.mode === 'edit' && !state.attachments.length) { state.attachments = images.slice(); renderAttachments(); }
         addLog('error', (response && response.error) || 'AI 请求未能启动');
         // 等待期间若另一次 run 已启动成功（requestId 已变），不能把它的 running 覆盖成 idle，否则它的结果会被丢弃。
         if (state.requestId === previousId) setPhase('idle');
@@ -672,23 +689,24 @@
       return true;
     }
     // 发送入口：同一时刻只处理一次，避免双击或 Enter 加点击造成两次 api.run。
-    function send(text, images) { return sendInstruction(text, 'edit', images); }
-    function sendCreate(text) { return sendInstruction(text, 'create'); }
-    async function sendInstruction(text, mode, images) {
+    function send(text, images) { return sendInstruction(text, 'edit', images, false); }
+    function sendCreate(text, images) { return sendInstruction(text, 'create', images, true); }
+    function sendQuickEdit(text, images) { return sendInstruction(text, 'edit', images, true); }
+    async function sendInstruction(text, mode, images, quick) {
       var instruction = String(text == null ? input.value : text).trim();
-      // 新建原型走快捷浮层，不携带输入区的图片附件；改元件支持纯图片或图文混合。
-      var picked = mode === 'edit' ? (images === undefined ? state.attachments.slice() : (Array.isArray(images) ? images.slice() : [])) : [];
+      // 快捷浮层（新建 / Ctrl+K）使用自己的附件；主输入区默认使用 state.attachments。
+      var source = quick ? state.quickAttachments : state.attachments;
+      var picked = images === undefined ? source.slice() : (Array.isArray(images) ? images.slice() : []);
       var normalized = protocol.normalizeImages(picked);
       if (!normalized.ok) { host.status(normalized.error); return false; }
       var attached = normalized.images;
       if ((!instruction && !attached.length) || state.phase === 'running' || state.busy || state.sending || sessionChanging || savingCreated) return false;
       state.sending = true;
-      try { return await sendNow(instruction, text, mode, attached); } finally { state.sending = false; }
+      try { return await sendNow(instruction, text, mode, attached, quick); } finally { state.sending = false; }
     }
-    async function sendNow(instruction, text, mode, images) {
+    async function sendNow(instruction, text, mode, images, quick) {
       var attached = Array.isArray(images) ? images : [];
       var sel = state.selection;
-      if (mode === 'edit' && (!sel || !sel.selector)) { host.status('请先在画布中选择元件'); return false; }
       var item = currentItem();
       if (!item) { host.status('没有可用的模型，请在 AI 设置中添加模型服务商，或安装 Claude Code / Codex'); return false; }
       var model = item.kind === 'cli' ? selectedModel() : '';
@@ -703,8 +721,10 @@
       } else {
         // 继续追问时先撤回当前预览，上一轮结果已在历史中。
         if (state.phase === 'pending') await discardPreview();
-        var ctx = await host.requestContext(sel, state.scope);
-        if (!ctx || !ctx.ok) { host.status((ctx && ctx.error) || '无法读取所选元件，请重新选择'); clearItems(); setPhase('idle'); return false; }
+        // 未选中元件时仍可对话：范围回退为页面大纲，由提示词约定只回答、不改元件。
+        var scope = state.scope === 'selected' && sel && sel.selector ? 'selected' : 'auto';
+        var ctx = await host.requestContext(sel, scope);
+        if (!ctx || !ctx.ok) { host.status((ctx && ctx.error) || '无法读取页面内容，请重试'); clearItems(); setPhase('idle'); return false; }
         state.context = ctx.context; state.refs = ctx.refs; state.docKey = host.getDocumentKey();
       }
       clearItems();
@@ -714,10 +734,11 @@
       var crypto = (doc.defaultView || globalThis).crypto;
       var turnId = crypto && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Date.now() + '-' + Math.random();
       var runTarget = item.kind === 'cli' && model ? Object.assign({}, item.target, { model: model }) : item.target;
-      requestSelection = { target: runTarget, item: item, turnId: turnId, mode: mode, sourcePath: sourcePath, images: attached };
+      requestSelection = { target: runTarget, item: item, turnId: turnId, mode: mode, sourcePath: sourcePath, images: attached, quick: !!quick };
       state.runItem = item;
-      // 图片已随本次请求锁定并展示在消息里，清空输入区的附件条。
-      state.attachments = []; renderAttachments();
+      // 图片已随本次请求锁定并展示在消息里，清空对应输入区的附件条。
+      if (quick) { state.quickAttachments = []; renderQuickAttachments(); }
+      else { state.attachments = []; renderAttachments(); }
       if (text == null) input.value = '';
       addLog('user', instruction, { images: attached });
       return run(null);
@@ -758,8 +779,10 @@
         if (host.getDocumentKey() !== state.docKey) { addLog('system', '原型已切换，本次结果已丢弃'); setPhase('idle'); return; }
       }
       state.items = protocol.toPatches(parsed.patches, state.refs, state.context).map(function (item) { item.checked = item.ok; return item; });
+      // 没有补丁视为普通对话回答（例如未选中元件时的提问），不显示错误。
+      if (!state.items.length) { clearItems(); setPhase('idle'); return; }
       if (!state.items.some(function (i) { return i.ok; })) {
-        addLog('error', state.items.length ? '没有可应用的修改：' + state.items.map(function (i) { return i.reason; }).join('；') : 'AI 没有给出修改');
+        addLog('error', '没有可应用的修改：' + state.items.map(function (i) { return i.reason; }).join('；'));
         clearItems(); setPhase('idle'); return;
       }
       await preview();
@@ -849,27 +872,36 @@
       var height = input.scrollHeight;
       if (typeof height === 'number' && height > 0) input.style.height = Math.min(height, 220) + 'px';
     }
-    // 附件区：渲染缩略图与移除按钮；state.attachments 始终保存已校验的图片对象。
-    function renderAttachments() {
-      attachments.replaceChildren();
-      attachments.hidden = state.attachments.length === 0;
-      state.attachments.forEach(function (image, index) {
+    // 附件区：渲染缩略图与移除按钮；state.attachments / quickAttachments 始终保存已校验的图片对象。
+    function renderAttachmentStrip(container, list, onRemove) {
+      if (!container) return;
+      container.replaceChildren();
+      container.hidden = list.length === 0;
+      list.forEach(function (image, index) {
         var item = el('div', 'ai-attachment');
         var img = el('img', 'ai-attachment-img');
         img.src = imageUrl(image); img.alt = image.name || ('图片 ' + (index + 1));
         var remove = button('', '', 'ai-attachment-remove');
         remove.textContent = '\u00d7';
         remove.title = '移除图片'; remove.setAttribute('aria-label', '移除图片 ' + (index + 1));
-        remove.addEventListener('click', function () { removeAttachment(index); });
+        remove.addEventListener('click', function () { onRemove(index); });
         item.append(img, remove);
-        attachments.appendChild(item);
+        container.appendChild(item);
       });
     }
+    function renderAttachments() { renderAttachmentStrip(attachments, state.attachments, removeAttachment); }
+    function renderQuickAttachments() { renderAttachmentStrip(quickAttachments, state.quickAttachments, removeQuickAttachment); }
     function removeAttachment(index) {
       var next = state.attachments.slice();
       next.splice(index, 1);
       state.attachments = next;
       renderAttachments();
+    }
+    function removeQuickAttachment(index) {
+      var next = state.quickAttachments.slice();
+      next.splice(index, 1);
+      state.quickAttachments = next;
+      renderQuickAttachments();
     }
     function addImages(images) {
       var normalized = protocol.normalizeImages(state.attachments.concat(images));
@@ -878,8 +910,15 @@
       renderAttachments();
       return true;
     }
+    function addQuickImages(images) {
+      var normalized = protocol.normalizeImages(state.quickAttachments.concat(images));
+      if (!normalized.ok) { host.status(normalized.error); return false; }
+      state.quickAttachments = normalized.images;
+      renderQuickAttachments();
+      return true;
+    }
     var attachmentQueue = Promise.resolve();
-    function addImageFiles(files) {
+    function addImageFilesWith(files, add) {
       var list = [];
       for (var i = 0; i < files.length; i++) if (files[i] && typeof files[i] === 'object') list.push(files[i]);
       if (!list.length) return Promise.resolve(false);
@@ -889,11 +928,13 @@
           var valid = images.filter(Boolean);
           if (!valid.length) { host.status('无法读取图片，仅支持 PNG、JPEG、GIF、WebP'); return false; }
           if (valid.length < list.length) host.status('部分图片无法读取，已忽略');
-          return addImages(valid);
+          return add(valid);
         });
       });
       return attachmentQueue;
     }
+    function addImageFiles(files) { return addImageFilesWith(files, addImages); }
+    function addQuickImageFiles(files) { return addImageFilesWith(files, addQuickImages); }
     async function apply() {
       if (state.phase !== 'pending' || state.busy) return false;
       var patches = checkedPatches();
@@ -933,6 +974,7 @@
         state.history = []; state.message = '';
         state.instruction = ''; state.instructionImages = [];
         state.attachments = []; renderAttachments();
+        state.quickAttachments = []; renderQuickAttachments();
         log.replaceChildren(); syncEmpty();
       }
       host.status('已开始新会话');
@@ -953,7 +995,11 @@
     }
     function retryLast() {
       if ((!state.instruction && !state.instructionImages.length) || state.phase === 'running' || state.sending || state.busy) return;
-      send(state.instruction, state.instructionImages.slice());
+      var selection = requestSelection, images = state.instructionImages.slice();
+      if (selection && selection.quick) {
+        if (selection.mode === 'create') sendCreate(state.instruction, images);
+        else sendQuickEdit(state.instruction, images);
+      } else send(state.instruction, images);
     }
 
     cancelButton.addEventListener('click', function () { if (state.requestId && state.phase === 'running') api.cancel(state.requestId); });
@@ -1032,6 +1078,7 @@
       if (!quickInput) return;
       host.showTab();
       setQuickMode('create');
+      renderQuickAttachments();
       options.quickMount.hidden = false; quickInput.focus();
     }
     function closeQuick() { if (options.quickMount) options.quickMount.hidden = true; if (quickInput) setQuickMode('edit'); }
@@ -1041,10 +1088,37 @@
         if (event.key === 'Enter' && !event.isComposing) {
           event.preventDefault();
           var value = quickInput.value, mode = state.quickMode;
+          var images = state.quickAttachments.slice();
           quickInput.value = ''; closeQuick();
-          if (mode === 'create') sendCreate(value);
-          else { host.showTab(); send(value, []); }
+          if (mode === 'create') sendCreate(value, images);
+          else { host.showTab(); sendQuickEdit(value, images); }
         }
+      });
+      quickAttachButton.addEventListener('click', function () { quickImageInput.click(); });
+      quickImageInput.addEventListener('change', function () {
+        var files = quickImageInput.files ? Array.prototype.slice.call(quickImageInput.files) : [];
+        quickImageInput.value = '';
+        addQuickImageFiles(files);
+      });
+      // 快捷浮层同样支持粘贴与拖入图片。
+      quickInput.addEventListener('paste', function (event) {
+        var files = clipboardImageFiles(event);
+        if (!files.length) return;
+        var text = '';
+        try { text = event.clipboardData && event.clipboardData.getData ? event.clipboardData.getData('text/plain') || '' : ''; } catch (e) {}
+        if (!text) event.preventDefault();
+        addQuickImageFiles(files);
+      });
+      options.quickMount.addEventListener('dragover', function (event) {
+        var types = event.dataTransfer && event.dataTransfer.types;
+        if (!types || Array.prototype.indexOf.call(types, 'Files') < 0) return;
+        event.preventDefault();
+      });
+      options.quickMount.addEventListener('drop', function (event) {
+        var files = event.dataTransfer && event.dataTransfer.files ? Array.prototype.slice.call(event.dataTransfer.files) : [];
+        if (!files.length) return;
+        event.preventDefault();
+        addQuickImageFiles(files);
       });
     }
 
@@ -1058,9 +1132,9 @@
       phase: function () { return state.phase; },
       openCreate: openCreate,
       openQuick: function () {
-        if (!state.selection) { host.status('请先在画布中选择元件'); return; }
         if (!options.quickMount || !quickInput) return;
         setQuickMode('edit');
+        renderQuickAttachments();
         options.quickMount.hidden = false; quickInput.focus();
       },
       openSettings: function () { host.openSettings(); },

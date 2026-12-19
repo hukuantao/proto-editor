@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 const childProcess = require('child_process');
 const protocol = require('./src/ai-protocol');
 const { resolveCommand } = require('./ai-adapters/resolve');
@@ -18,6 +19,8 @@ module.exports = function (ipcMain, options) {
   const spawnSync = options.spawnSync || childProcess.spawnSync;
   const execFile = options.execFile || childProcess.execFile;
   const baseEnv = options.env || process.env;
+  const homeDir = options.homeDir || os.homedir();
+  const readText = options.readFile || function (file) { return fs.readFileSync(file, 'utf8'); };
   const log = options.log || function () {};
   const store = createSettingsStore({ app: options.app, dir: __dirname, cliIds: Object.keys(adapters), safeStorage: options.safeStorage, log: log });
   const runner = options.fetch ? createRunner({ fetch: options.fetch }) : null;
@@ -185,22 +188,38 @@ module.exports = function (ipcMain, options) {
     if (!trusted(event)) return { agents: [] };
     const ids = Object.keys(adapters);
     const agents = await Promise.all(ids.map(function (id) {
+      const adapter = adapters[id];
       const target = resolveAgent(id);
-      if (!target) return { id: id, label: adapters[id].label, available: false, version: '', reason: '未安装或不在 PATH 中' };
+      const fallback = Array.isArray(adapter.models) ? adapter.models : [];
+      if (!target) return { id: id, label: adapter.label, available: false, version: '', reason: '未安装或不在 PATH 中', models: fallback };
       return new Promise(function (resolve) {
+        // 探测到可用后向适配器要该 CLI 实际可用的模型列表（Codex 读模型目录、Claude 读用户设置）；失败时回退静态预设。
+        function detected(available, version, reason) {
+          if (!available || typeof adapter.listModels !== 'function') {
+            resolve({ id: id, label: adapter.label, available: available, version: version, reason: reason, models: fallback });
+            return;
+          }
+          let pending;
+          try {
+            pending = adapter.listModels({ homeDir: homeDir, readFile: readText, command: target.command, commandArgs: target.args, execFile: execFile, env: childEnv(), timeout: 8000 });
+          } catch (e) { pending = null; }
+          Promise.resolve(pending).then(function (models) {
+            resolve({ id: id, label: adapter.label, available: true, version: version, reason: '', models: Array.isArray(models) && models.length ? models : fallback });
+          }, function () {
+            resolve({ id: id, label: adapter.label, available: true, version: version, reason: '', models: fallback });
+          });
+        }
         try {
           execFile(target.command, target.args.concat(['--version']), { timeout: 5000, windowsHide: true, env: childEnv() }, function (error, stdout) {
             const version = String(stdout || '').trim().split(/\r?\n/)[0];
-            resolve(error ? { id: id, label: adapters[id].label, available: false, version: '', reason: '无法运行：' + (error.message || error) }
-              : { id: id, label: adapters[id].label, available: true, version: version, reason: '' });
+            if (error) detected(false, '', '无法运行：' + (error.message || error));
+            else detected(true, version, '');
           });
-        } catch (e) { resolve({ id: id, label: adapters[id].label, available: false, version: '', reason: '无法运行：' + e.message }); }
+        } catch (e) { detected(false, '', '无法运行：' + e.message); }
       });
     }));
-    // 附上各 agent 的模型预设，供 AI 页签的「CLI 模型」下拉使用；设置仍只经 ai-get-settings 读取。
-    return { agents: agents.map(function (agent) {
-      return Object.assign({}, agent, { models: Array.isArray(adapters[agent.id].models) ? adapters[agent.id].models : [] });
-    }) };
+    // 附上各 agent 的模型列表，供 AI 页签的「CLI 模型」下拉使用；设置仍只经 ai-get-settings 读取。
+    return { agents: agents };
   });
 
   ipcMain.handle('ai-run', async function (event, payload) {

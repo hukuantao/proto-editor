@@ -308,6 +308,7 @@ body.panel-resizing webview { pointer-events: none; }
   text-overflow: ellipsis;
   text-align: left;
 }
+.layer-rename-input { flex: 1 1 auto; min-width: 0; height: 26px; padding: 2px 6px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: #fff; font: inherit; font-size: 11px; }
 .guide-panel label { display: inline-flex; align-items: center; gap: 4px; margin: 6px 8px 0 0; font-size: 11px; }
 .guide-panel input[type=checkbox], .font-check input { margin: 0; }
 .guide-buttons { display: flex; gap: 4px; }
@@ -736,9 +737,11 @@ webview { width: 100%; height: 100%; background: #fff; display: flex; }
 .ai-send { display: inline-flex; align-items: center; justify-content: center; align-self: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 50%; }
 .ai-send .pe-icon { pointer-events: none; }
 .ai-create-save { align-self: flex-end; min-height: 28px; padding: 4px 10px; font-size: 12px; }
-.ai-quick { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 10px;
+.ai-quick { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; flex-direction: column; align-items: stretch; gap: 8px;
   width: min(620px, 72vw); padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px rgba(18, 34, 43, .22), 0 2px 6px rgba(18, 34, 43, .08); }
 .ai-quick[hidden] { display: none; }
+.ai-quick-row { display: flex; align-items: center; gap: 10px; }
+.ai-quick .ai-attachments { padding: 0; }
 .ai-quick-label { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 28px; height: 28px; padding: 0 8px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-dark); font-weight: 700; font-size: 12px; }
 .ai-quick-input { flex: 1; min-width: 0; min-height: 32px; padding: 4px 2px; border: 0; border-radius: 0; background: transparent; font: inherit; font-size: 13px; box-shadow: none; }
 .ai-quick-input:hover { border-color: transparent; }

@@ -26,7 +26,12 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   };
   const host = {
     getDocumentKey: () => 'doc.html|guest-1',
-    requestContext: async (sel, scope) => { calls.context.push({ sel, scope }); return { ok: true, refs: { r1: '#btn' }, context: { selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>', styles: { 'border-radius': '0px' } }] } }; },
+    requestContext: async (sel, scope) => {
+      calls.context.push({ sel, scope });
+      return { ok: true, refs: sel ? { r1: '#btn' } : {}, context: sel
+        ? { selected: [{ ref: 'r1', html: '<button data-ref="r1">提交</button>', styles: { 'border-radius': '0px' } }] }
+        : { selected: [], outline: [{ ref: 'r0', tag: 'body', text: '页面大纲' }] } };
+    },
     preview: async (patches, id) => { calls.preview.push({ patches, id }); return { ok: true, results: patches.map((p, index) => ({ index, ok: true, reason: '' })) }; },
     discard: async id => { calls.discard.push(id); return true; },
     commit: batch => calls.commit.push(batch),
@@ -52,6 +57,7 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   panel.handleEvent({ requestId: 'req-1', type: 'delta', channel: 'thinking', text: '样式' });
   let thinking = doc.querySelector('#ai-log .ai-thinking');
   assert.strictEqual(thinking.hidden, false);
+  assert.strictEqual(thinking.open, true, '思考过程流式输出时自动展开');
   assert.strictEqual(doc.querySelector('#ai-log .ai-thinking-body').textContent, '先看样式');
   assert.strictEqual(doc.querySelector('#ai-log .ai-msg-assistant .ai-msg-body').textContent, '');
   panel.handleEvent({ requestId: 'req-1', type: 'delta', channel: 'text', text: '好的，' });
@@ -117,6 +123,21 @@ const style = (ref, value) => ({ op: 'style', ref, value: null, css: [{ property
   panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '两处', patches: [style('r1', '5px')] } });
   await tick(); await tick();
   assert.match(doc.querySelector('.ai-pending-title').textContent, /已选 1 \/ 1/);
+
+  // 未选中元件时仍可对话：不要求选区，范围回退为页面大纲，空补丁视为普通回答。
+  await panel.discard();
+  panel.setSelection(null);
+  assert.strictEqual(doc.getElementById('ai-scope').disabled, true, '未选中元件时范围锁定为页面大纲');
+  assert.strictEqual(doc.getElementById('ai-send').disabled, false, '未选中元件仍可发送');
+  assert.strictEqual(await panel.send('这个页面怎么优化'), true);
+  assert.deepStrictEqual(calls.context.at(-1), { sel: null, scope: 'auto' });
+  assert.match(calls.run.at(-1).prompt, /页面大纲/, '未选中元件时上下文带页面大纲');
+  const previewsBeforeAnswer = calls.preview.length;
+  panel.handleEvent({ requestId: 'req-' + runCount, type: 'result', data: { message: '建议统一间距', patches: [] } });
+  await tick(); await tick();
+  assert.strictEqual(panel.phase(), 'idle', '空补丁回答正常结束，不报错');
+  assert.strictEqual(calls.preview.length, previewsBeforeAnswer, '空补丁回答不触发预览');
+  assert.match(Array.from(doc.querySelectorAll('#ai-log .ai-msg-assistant .ai-msg-body')).pop().textContent, /建议统一间距/);
 
   console.log('AI 页签流式与交互增强检查通过');
   } finally { dom.window.close(); }

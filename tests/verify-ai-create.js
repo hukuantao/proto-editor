@@ -159,9 +159,9 @@ test('无选中元件时面板入口可打开创建浮层，Esc 恢复编辑提�
   assert.equal(document.activeElement, get('ai-quick-input'));
   key('Escape');
   assert.equal(quick.hidden, true);
-  assert.equal(get('ai-quick-input').placeholder, '让 AI 修改所选元件，Enter 发送，Esc 关闭');
+  assert.equal(get('ai-quick-input').placeholder, '让 AI 修改元件或提问，Enter 发送，Esc 关闭');
   aiPanel.openQuick();
-  assert.equal(quick.hidden, true);
+  assert.equal(quick.hidden, false, '未选中元件也能打开快捷输入');
 });
 
 test('创建模式格式错误重试一次，成功后保存打开、保留日志并复位会话', async t => {

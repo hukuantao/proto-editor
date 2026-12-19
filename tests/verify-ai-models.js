@@ -84,6 +84,76 @@ test('ai-run 拒绝非法模型且不调用 spawn，合法模型传给适配器'
   }
 });
 
+test('Claude 模型列表读取用户设置中的别名映射与 modelSettings', () => {
+  const settings = {
+    env: {
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-haiku-5-5',
+      ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-sonnet-5-5',
+      ANTHROPIC_MODEL: 'ignored'
+    },
+    modelSettings: { 'claude-opus-5-5': { effortLevel: 'high' }, 'claude-extra': {} }
+  };
+  const models = claude.listModels({ homeDir: '/home/test', readFile: () => JSON.stringify(settings) });
+  assert.deepStrictEqual(models, [
+    { id: 'opus', label: 'Opus · claude-opus-5-5' },
+    { id: 'sonnet', label: 'Sonnet · claude-haiku-5-5' },
+    { id: 'haiku', label: 'Haiku' },
+    { id: 'fable', label: 'Fable · claude-sonnet-5-5' },
+    { id: 'claude-extra', label: 'claude-extra' }
+  ]);
+  assert.deepStrictEqual(claude.listModels({ homeDir: '/home/test', readFile: () => '{bad' }), claude.models);
+  assert.deepStrictEqual(claude.listModels({ homeDir: '/home/test', readFile: () => '{"env":{}}' }).map(m => m.id), ['opus', 'sonnet', 'haiku']);
+});
+
+test('Codex 模型列表解析模型目录并按优先级过滤', async () => {
+  const catalog = '\uFEFF' + JSON.stringify({ models: [
+    { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', priority: 1002, visibility: 'list', supported_in_api: true },
+    { slug: 'hidden', display_name: 'Hidden', priority: 1, visibility: 'hide', supported_in_api: true },
+    { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', priority: 1000, visibility: 'list', supported_in_api: true },
+    { slug: 'no-api', display_name: 'No API', priority: 1001, visibility: 'list', supported_in_api: false },
+    { slug: 'gpt-6.3-astra', display_name: 'Duplicate', priority: 1000, visibility: 'list', supported_in_api: true }
+  ] });
+  const expected = [{ id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' }, { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' }];
+  assert.deepStrictEqual(codex.parseModels(catalog), expected);
+  assert.deepStrictEqual(codex.parseModels('not json'), codex.models);
+  assert.deepStrictEqual(codex.parseModels('{"models":[]}'), codex.models);
+  const calls = [];
+  const listed = await codex.listModels({ command: 'codex', commandArgs: ['--foo'],
+    execFile: (command, args, options, callback) => { calls.push([command, args]); callback(null, catalog); } });
+  assert.deepStrictEqual(listed, expected);
+  assert.deepStrictEqual(calls[0][1], ['--foo', 'debug', 'models']);
+  assert.deepStrictEqual(await codex.listModels({ execFile: (c, a, o, cb) => cb(new Error('x')) }), codex.models);
+  assert.deepStrictEqual(await codex.listModels({}), codex.models);
+});
+
+test('ai-detect 返回 CLI 实际可用模型，读取失败回退静态预设', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pe-ai-detect-models-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pe-ai-detect-home-'));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  fs.mkdirSync(path.join(home, '.claude'));
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+    env: { ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5', ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-haiku-5-5' }
+  }));
+  const catalog = JSON.stringify({ models: [
+    { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', priority: 1000, visibility: 'list', supported_in_api: true }
+  ] });
+  const invoke = service(dir, {
+    homeDir: home,
+    execFile: (command, args, options, callback) => args.includes('debug') ? callback(null, catalog) : callback(null, command + ' 1.0\n')
+  });
+  const byId = Object.fromEntries((await invoke('detect')).agents.map(a => [a.id, a]));
+  assert.ok(byId.claude.available && byId.codex.available);
+  assert.ok(byId.claude.models.some(m => m.id === 'opus' && /claude-opus-5-5/.test(m.label)), 'Claude 读取用户设置映射');
+  assert.deepStrictEqual(byId.codex.models, [{ id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' }]);
+  const fallback = service(dir, {
+    homeDir: home,
+    execFile: (command, args, options, callback) => args.includes('debug') ? callback(new Error('失败')) : callback(null, command + ' 1.0\n')
+  });
+  const fb = Object.fromEntries((await fallback('detect')).agents.map(a => [a.id, a]));
+  assert.deepStrictEqual(fb.codex.models, codex.models, '目录读取失败回退静态预设');
+});
+
 test('模型偏好校验后写盘，由新建服务回读，ai-detect 附带模型预设', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pe-ai-model-settings-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

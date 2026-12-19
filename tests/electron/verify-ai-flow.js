@@ -70,8 +70,8 @@ app.whenReady().then(async function () {
   selectedFile = second;
   await run('document.querySelector("#btn-open").click()');
   await waitFor('新文档预览', async () => guest() && await guest().executeJavaScript('!!document.querySelector("#replacement")'));
-  assert.strictEqual(await run('document.querySelector("#ai-target").textContent'), '请先在画布中选择元件', '切换文档后清空 AI 选区');
-  assert.strictEqual(await run('document.querySelector("#ai-send").disabled'), true, '新文档尚未选中元件');
+  assert.strictEqual(await run('document.querySelector("#ai-target").textContent'), '未选中元件 · 基于页面大纲对话', '切换文档后清空 AI 选区');
+  assert.strictEqual(await run('document.querySelector("#ai-send").disabled'), false, '新文档未选中元件也可以对话');
   console.log('AI 预览、放弃、应用、撤销重做、保存刷新的 Electron 流程通过');
   app.exit(0);
 }).catch(function (error) { console.error(error.stack || error); app.exit(1); });

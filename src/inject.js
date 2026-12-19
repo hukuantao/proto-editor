@@ -448,7 +448,9 @@
     return vars;
   }
   function collectAiContext(cmd) {
-    var selectors = Array.isArray(cmd.selectors) && cmd.selectors.length ? cmd.selectors : [cmd.selector];
+    // 未选中元件时 selectors 为空数组：仍然返回页面大纲供对话，不读取任何选中元件。
+    var selectors = Array.isArray(cmd.selectors) ? cmd.selectors.filter(function (item) { return typeof item === 'string' && item; }) : [];
+    if (!selectors.length && typeof cmd.selector === 'string' && cmd.selector) selectors = [cmd.selector];
     var refs = {}, count = 0, selected = [];
     for (var i = 0; i < selectors.length; i++) {
       var target = aiQuery(selectors[i]);
@@ -470,8 +472,8 @@
         ancestors: selectionAncestors(target).map(function (item) { return item.label; }) });
     }
     var outline = [];
-    // scope 为 selected 时只带所选元件，不再附带整页大纲。
-    if (cmd.scope !== 'selected') aiOutline(document.body, 0, outline);
+    // scope 为 selected 时只带所选元件，不再附带整页大纲；没有选中元件时始终带大纲。
+    if (cmd.scope !== 'selected' || !selectors.length) aiOutline(document.body, 0, outline);
     var theme = null;
     try { theme = readPrototypeTheme(); } catch (e) { theme = null; }
     return { ok: true, refs: refs, context: { title: document.title || '', selected: selected, outline: outline, cssVariables: aiCssVariables(), theme: theme } };
@@ -596,10 +598,10 @@
   }
 
   // 面板使用 offsetParent 内容坐标，滚动和边框不应改变显示的位置。
-  function renderedPosition(el) {
+  function renderedPosition(el, cachedMatrix) {
     var rect = el.getBoundingClientRect(), parent = el.offsetParent;
     if (!parent) return { x: rect.left + (window.scrollX || 0), y: rect.top + (window.scrollY || 0) };
-    var parentRect = parent.getBoundingClientRect(), matrix = viewportToParentMatrix(el, parent);
+    var parentRect = parent.getBoundingClientRect(), matrix = cachedMatrix || viewportToParentMatrix(el, parent);
     if (!matrix.valid) return null;
     var dx = rect.left - parentRect.left, dy = rect.top - parentRect.top;
     var x = matrix.a * dx + matrix.c * dy, y = matrix.b * dx + matrix.d * dy;
@@ -638,10 +640,12 @@
     return { x: Math.min(0, matrix.a * w) + Math.min(0, matrix.c * h),
       y: Math.min(0, matrix.b * w) + Math.min(0, matrix.d * h) };
   }
-  function notifyPosition() {
+  // 拖拽预览期间选中元件与祖先变换都不变，调用方传入拖拽开始时缓存的 selector/matrix，避免每次移动都重算选择器和矩阵。
+  function notifyPosition(selector, cachedMatrix) {
     if (!selected || !document.body.contains(selected)) return;
-    var position = renderedPosition(selected);
-    if (position) ipcRenderer.sendToHost('pe-position', { selector: makeSelector(selected), x: position.x, y: position.y }, guestSession);
+    if (typeof selector !== 'string') { selector = null; cachedMatrix = null; }
+    var position = renderedPosition(selected, cachedMatrix);
+    if (position) ipcRenderer.sendToHost('pe-position', { selector: selector || makeSelector(selected), x: position.x, y: position.y }, guestSession);
   }
 
   function canEditComponentOptions(el) {
@@ -1337,7 +1341,10 @@
     var scaleHeight = selected.offsetHeight ? r.height / selected.offsetHeight : 1;
     var group = items.map(function (item) {
       var state = translateState(item);
-      return { el: item, selector: makeSelector(item), base: state.base, important: state.important, parentInverse: viewportToParentMatrix(item), rect: item.getBoundingClientRect() };
+      return {
+        el: item, selector: makeSelector(item), base: state.base, important: state.important, parentInverse: viewportToParentMatrix(item), rect: item.getBoundingClientRect(),
+        inlineTranslate: item.style.getPropertyValue('translate'), inlineTranslatePriority: item.style.getPropertyPriority('translate')
+      };
     });
     if (group.some(function (item) { return !item.parentInverse.valid; })) {
       ipcRenderer.sendToHost('pe-status', '包含不支持位移的行内或 SVG 元件、三维或退化变换，无法安全拖动', guestSession); return;
@@ -1357,12 +1364,19 @@
       important: group[group.length - 1].important,
       inlineTranslate: selected.style.getPropertyValue('translate'),
       inlineTranslatePriority: selected.style.getPropertyPriority('translate'),
+      inlineWidth: selected.style.getPropertyValue('width'),
+      inlineWidthPriority: selected.style.getPropertyPriority('width'),
+      inlineHeight: selected.style.getPropertyValue('height'),
+      inlineHeightPriority: selected.style.getPropertyPriority('height'),
       parentInverse: viewportToParentMatrix(selected),
+      selector: makeSelector(selected),
+      positionMatrix: viewportToParentMatrix(selected, selected.offsetParent),
       cssWidth: Number.isFinite(cssWidth) ? cssWidth : r.width / scaleWidth,
       cssHeight: Number.isFinite(cssHeight) ? cssHeight : r.height / scaleHeight,
       scaleWidth: scaleWidth || 1, scaleHeight: scaleHeight || 1,
       snapTargets: snapEnabled ? snapTargets(selected) : null,
       dx: 0, dy: 0, w: r.width, h: r.height, offsetX: 0, offsetY: 0,
+      lastX: e.clientX, lastY: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, edgeDir: null,
       moved: false
     };
     document.addEventListener('mousemove', onDragMove, true);
@@ -1372,6 +1386,15 @@
   function onDragMove(e) {
     if (!drag) return;
     e.preventDefault(); e.stopPropagation();
+    drag.lastX = e.clientX; drag.lastY = e.clientY;
+    drag.shiftKey = e.shiftKey; drag.altKey = e.altKey;
+    applyDragMove();
+    updateEdgePan();
+  }
+  // 边拖边平移时由宿主回报平移量，注入层用同一套几何计算重算预览。
+  function applyDragMove() {
+    if (!drag) return;
+    var e = { clientX: drag.lastX, clientY: drag.lastY, shiftKey: drag.shiftKey, altKey: drag.altKey };
     var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
     if (Math.abs(dx) + Math.abs(dy) < 2) return;
     drag.moved = true;
@@ -1434,13 +1457,63 @@
       sizeLabel.textContent = Math.round(measured.width) + ' × ' + Math.round(measured.height);
       sizeLabel.style.display = 'block';
     }
-    notifyPosition();
+    notifyPosition(drag.selector, drag.positionMatrix);
     // 消费本次同步预览的变更，后续异步记录视为原型脚本改动。
     if (historyObserver) historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
+  }
+  // 拖拽中按 Esc 或右键：恢复行内样式，不提交任何补丁。
+  function cancelDrag() {
+    if (!drag) return;
+    clearSnapGuides();
+    stopEdgePan();
+    document.removeEventListener('mousemove', onDragMove, true);
+    document.removeEventListener('mouseup', onDragEnd, true);
+    var d = drag; drag = null;
+    var sizeLabel = document.getElementById('pe-size-label');
+    if (sizeLabel) sizeLabel.style.display = 'none';
+    if (d.handle === 'move') {
+      d.group.forEach(function (item) {
+        if (item.inlineTranslate) item.el.style.setProperty('translate', item.inlineTranslate, item.inlineTranslatePriority || '');
+        else item.el.style.removeProperty('translate');
+      });
+    } else {
+      if (d.inlineWidth) d.el.style.setProperty('width', d.inlineWidth, d.inlineWidthPriority || '');
+      else d.el.style.removeProperty('width');
+      if (d.inlineHeight) d.el.style.setProperty('height', d.inlineHeight, d.inlineHeightPriority || '');
+      else d.el.style.removeProperty('height');
+      if (d.inlineTranslate) d.el.style.setProperty('translate', d.inlineTranslate, d.inlineTranslatePriority || '');
+      else d.el.style.removeProperty('translate');
+    }
+    // 丢弃拖拽预览产生的变更记录，避免被误判为原型脚本改动。
+    if (historyObserver) historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
+    refreshOverlay();
+    notifyPosition(d.selector, d.positionMatrix);
+  }
+  var edgePanTimer = 0, EDGE_PAN_ZONE = 28;
+  function stopEdgePan() {
+    if (edgePanTimer) { clearTimeout(edgePanTimer); edgePanTimer = 0; }
+  }
+  // 指针停在视口边缘后按固定节奏请求宿主平移画布；独立于渲染帧，避免干扰其他动画测量。
+  function updateEdgePan() {
+    if (!drag || !drag.moved) { stopEdgePan(); return; }
+    var x = 0, y = 0;
+    if (drag.lastX <= EDGE_PAN_ZONE) x = -1; else if (drag.lastX >= window.innerWidth - EDGE_PAN_ZONE) x = 1;
+    if (drag.lastY <= EDGE_PAN_ZONE) y = -1; else if (drag.lastY >= window.innerHeight - EDGE_PAN_ZONE) y = 1;
+    drag.edgeDir = (x || y) ? { x: x, y: y } : null;
+    if (!drag.edgeDir) { stopEdgePan(); return; }
+    if (edgePanTimer) return;
+    var loop = function () {
+      edgePanTimer = 0;
+      if (!drag || !drag.edgeDir) return;
+      ipcRenderer.sendToHost('pe-edge-pan', { x: drag.edgeDir.x, y: drag.edgeDir.y }, guestSession);
+      edgePanTimer = setTimeout(loop, 16);
+    };
+    edgePanTimer = setTimeout(loop, 16);
   }
   function onDragEnd(e) {
     if (!drag) return;
     clearSnapGuides();
+    stopEdgePan();
     e.stopPropagation();
     document.removeEventListener('mousemove', onDragMove, true);
     document.removeEventListener('mouseup', onDragEnd, true);
@@ -1473,7 +1546,7 @@
       emit(patch);
     }
     refreshOverlay();
-    notifyPosition();
+    notifyPosition(d.selector, d.positionMatrix);
   }
 
   // ---------- Ctrl + 左键长按复制 ----------
@@ -2297,7 +2370,7 @@
     }
   }
   // 悬停提示和测距层仅存在于编辑器，不参与原型保存。
-  var hoveredElement = null, hoverLabel = null, hoverDistance = null;
+  var hoveredElement = null, hoverLabel = null, hoverDistance = null, hoverAltState = false;
   function hideHoverFeedback() {
     if (hoverLabel) hoverLabel.style.display = 'none';
     if (hoverDistance) hoverDistance.replaceChildren();
@@ -2339,6 +2412,7 @@
     if (!t || t.nodeType !== 1 || t.closest('#pe-overlay, #pe-guides, #pe-editbox')) return;
     if (hoveredElement && hoveredElement !== t) hoveredElement.classList.remove('pe-hover');
     hoveredElement = t;
+    hoverAltState = !!e.altKey;
     t.classList.add('pe-hover');
     showHoverFeedback(t, e.altKey);
   }
@@ -2349,10 +2423,14 @@
   }
   function onHoverMove(e) {
     if (!hoveredElement) return;
+    // 悬停标签锚定在元件包围盒上，指针在元件内移动不需要重复测量与写 DOM；只有 Alt 状态变化时才重绘。
+    if (!!e.altKey === hoverAltState) return;
+    hoverAltState = !!e.altKey;
     showHoverFeedback(hoveredElement, e.altKey);
   }
   function onContextMenu(e) {
     if (interactMode || panMode || placing || editing || pickingInteractionTarget || guideElement(e.target)) return;
+    if (drag) { cancelDrag(); e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); return; }
     var target = e.target && e.target.nodeType === 1 ? e.target : null;
     if (!target || target.closest('#pe-overlay, #pe-editbox, #pe-guides, #pe-snap-guides, #pe-selection-box') || (typeof isLayerLocked === 'function' && isLayerLocked(target)) || (typeof isLayerHidden === 'function' && isLayerHidden(target))) return;
     e.preventDefault(); e.stopPropagation();
@@ -2363,6 +2441,10 @@
   function onKeyDown(e) {
     // 交互模式：键盘事件也放行给原型（输入框、快捷键等）。
     if (interactMode) return;
+    if (drag && e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      cancelDrag(); return;
+    }
     if (pickingInteractionTarget && e.key === 'Escape') { e.preventDefault(); pickingInteractionTarget = false; ipcRenderer.sendToHost('pe-status', '已取消选择交互目标', guestSession); return; }
     if (editing) {
       if (e.isComposing) return;
@@ -2539,6 +2621,25 @@
         var applied = applyHistory(cmd);
         ipcRenderer.sendToHost('pe-history-result', { request: cmd.request, ok: applied }, guestSession);
         break;
+      case 'edge-panned':
+        // 宿主平移画布后，访客视口坐标同步偏移，用同一几何逻辑继续拖拽。
+        if (drag && Number.isFinite(cmd.dx) && Number.isFinite(cmd.dy)) {
+          drag.sx -= cmd.dx; drag.sy -= cmd.dy;
+          applyDragMove();
+        }
+        break;
+      case 'selection-rect': {
+        var box = null;
+        selectedItems.forEach(function (item) {
+          if (!item || !document.body.contains(item)) return;
+          var r = item.getBoundingClientRect();
+          if (!box) box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+          else { box.left = Math.min(box.left, r.left); box.top = Math.min(box.top, r.top); box.right = Math.max(box.right, r.right); box.bottom = Math.max(box.bottom, r.bottom); }
+        });
+        if (!box) { ipcRenderer.sendToHost('pe-selection-rect', { ok: false }, guestSession); break; }
+        ipcRenderer.sendToHost('pe-selection-rect', { ok: true, x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top }, guestSession);
+        break;
+      }
       case 'ai-context':
         ipcRenderer.sendToHost('pe-ai-result', Object.assign({ request: cmd.request }, collectAiContext(cmd)), guestSession);
         break;
@@ -2669,6 +2770,7 @@
       case 'interact':
         // 交互模式与平移互斥：进入交互时回收平移态，避免 pe-pan 光标与事件屏蔽残留。
         interactMode = !!cmd.on;
+        if (interactMode && drag) cancelDrag();
         if (interactMode) { clearTemporaryPan(); hideHoverFeedback(); if (hoveredElement) hoveredElement.classList.remove('pe-hover'); hoveredElement = null; }
         renderLayoutVisuals();
         clearLayoutDistance();
@@ -2817,12 +2919,12 @@
     document.addEventListener('mousemove', onCopyPressMove, true);
     document.addEventListener('mousemove', onHoverMove, true);
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Alt' && hoveredElement) showHoverFeedback(hoveredElement, true);
+      if (e.key === 'Alt') { hoverAltState = true; if (hoveredElement) showHoverFeedback(hoveredElement, true); }
     }, true);
     document.addEventListener('mouseup', cancelCopyPress, true);
     document.addEventListener('keyup', function (e) {
       if (e.key === 'Control') cancelCopyPress();
-      if (e.key === 'Alt' && hoverDistance) hoverDistance.replaceChildren();
+      if (e.key === 'Alt') { hoverAltState = false; if (hoverDistance) hoverDistance.replaceChildren(); }
     }, true);
     // wheel 在 document 上默认是 passive，必须显式关闭 passive 才能阻止原型页面滚动。
     document.addEventListener('wheel', onWheelCapture, { capture: true, passive: false });
@@ -2844,6 +2946,8 @@
     window.addEventListener('resize', notifyPosition);
     window.addEventListener('scroll', scheduleHistoryView, true);
     window.addEventListener('resize', renderLayoutVisuals);
+    // 拖拽中窗口失焦不会收到 mouseup，按取消处理避免卡在预览状态。
+    window.addEventListener('blur', function () { if (drag) cancelDrag(); });
     overlay.addEventListener('mousedown', function (e) {
       var h = e.target.getAttribute && e.target.getAttribute('data-h');
       if (h && !placing) startDrag(e, h);

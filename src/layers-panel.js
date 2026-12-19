@@ -31,6 +31,25 @@
       button.addEventListener('click', function (e) { e.stopPropagation(); fn(); });
       return button;
     }
+    /* 行内重命名：Enter 或失焦提交，Esc 取消；不阻塞整个窗口。 */
+    function beginRename(row, target, initial, onCommit) {
+      var input = doc.createElement('input'); input.type = 'text'; input.className = 'layer-rename-input';
+      input.value = initial || ''; input.maxLength = 120; input.setAttribute('aria-label', '输入名称');
+      if (target.style && target.style.paddingLeft) input.style.paddingLeft = target.style.paddingLeft;
+      input.addEventListener('click', function (e) { e.stopPropagation(); });
+      input.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+      input.addEventListener('keydown', function (e) {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); commit(); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish(); }
+      });
+      input.addEventListener('blur', function () { commit(); });
+      var done = false;
+      function finish() { if (done) return; done = true; render(); }
+      function commit() { if (done) return; done = true; if (onCommit(input.value.trim().slice(0, 120)) === false) render(); }
+      row.replaceChild(input, target);
+      input.focus(); if (input.select) input.select();
+    }
     function render() {
       var q = search.value.trim().toLowerCase(), fragment = doc.createDocumentFragment(), count = 0;
       var groupList = doc.getElementById('layers-groups');
@@ -40,12 +59,15 @@
         var row = doc.createElement('div'); row.className = 'layer-group-row';
         var selectGroup = action(group.name + ' (' + group.members.length + ')' + (group.invalid ? ' · 已失效' : ''), '选择分组：' + group.name, function () { options.selectGroup(group.id); });
         selectGroup.className = 'layer-group-name'; row.appendChild(selectGroup);
-        row.appendChild(action('重命名', '重命名分组', function () {
-          var name = win.prompt('请输入分组名称：', group.name);
-          if (name === null || !name.trim()) return;
-          groups = groups.map(function (g) { return g.id === group.id ? Object.assign({}, g, { name: name.trim().slice(0, 120) }) : g; });
-          persist(); options.send({ cmd: 'layers-groups', groups: groups }); render();
-        }));
+        var renameGroup = function () {
+          beginRename(row, selectGroup, group.name, function (value) {
+            if (!value) return false;
+            groups = groups.map(function (g) { return g.id === group.id ? Object.assign({}, g, { name: value }) : g; });
+            persist(); options.send({ cmd: 'layers-groups', groups: groups }); render();
+          });
+        };
+        selectGroup.addEventListener('dblclick', function (e) { e.preventDefault(); e.stopPropagation(); renameGroup(); });
+        row.appendChild(action('重命名', '重命名分组', renameGroup));
         row.appendChild(action('解组', '取消分组', function () {
           groups = groups.filter(function (g) { return g.id !== group.id; });
           persist(); options.send({ cmd: 'layers-groups', groups: groups }); render();
@@ -59,10 +81,11 @@
         var row = doc.createElement('div'); row.className = 'layer-row' + (selected === item.selector || item.selected ? ' selected' : ''); row.setAttribute('role', 'treeitem'); row.setAttribute('aria-level', String(item.depth + 1));
         var name = doc.createElement('button'); name.type = 'button'; name.className = 'layer-name'; name.style.paddingLeft = (5 + Math.min(item.depth, 7) * 9) + 'px'; name.textContent = label; name.title = item.selector;
         name.addEventListener('click', function () { options.select(item.selector); }); row.appendChild(name);
-        row.appendChild(action('重命名', '重命名图层（仅编辑器）', function () {
-          var value = win.prompt('请输入图层名称，留空恢复默认名称：', data.name || '');
-          if (value !== null) update(item.selector, { name: value.trim().slice(0, 120) });
-        }));
+        var renameLayer = function () {
+          beginRename(row, name, data.name || '', function (value) { update(item.selector, { name: value }); });
+        };
+        name.addEventListener('dblclick', function (e) { e.preventDefault(); e.stopPropagation(); renameLayer(); });
+        row.appendChild(action('重命名', '重命名图层（仅编辑器）', renameLayer));
         row.appendChild(action(data.locked ? '解锁' : '锁定', data.locked ? '解锁图层' : '锁定图层', function () { update(item.selector, { locked: !data.locked }); }, data.locked ? 'unlock' : 'lock'));
         row.appendChild(action(data.hidden ? '显示' : '隐藏', data.hidden ? '显示图层' : '在编辑画布隐藏图层', function () { update(item.selector, { hidden: !data.hidden }); }, data.hidden ? 'eyeOff' : 'eye'));
         row.appendChild(action('上移', '向上移动一层', function () { options.move(item.selector, 'up'); }, 'arrowUp'));
