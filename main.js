@@ -868,16 +868,20 @@ ipcMain.handle('export-static', async (event, payload) => {
     const original = fs.readFileSync(filePath, 'utf8');
     if (documentRevision(original) !== revision) return { ok: false, externalModified: true, error: '磁盘文件已被其他程序修改，请重新打开后导出。' };
     const options = await dialog.showMessageBox(mainWindow, {
-      type: 'question', title: '静态导出选项', message: '导出静态 HTML',
-      detail: '请将导出文件保存在原目录，确保原有相对资源路径可用。',
-      checkboxLabel: '保留 data-pe-insert 标识', checkboxChecked: false,
+      type: 'question', title: '静态导出选项', message: '导出 HTML',
+      detail: '请将导出文件保存在原目录，确保原有相对资源路径可用。\n选择「可交互版本」会保留编辑器运行时，使原型交互和内置组件继续可用。',
+      checkboxLabel: '导出可交互版本（保留交互与组件运行时）', checkboxChecked: false,
       buttons: ['取消', '继续'], defaultId: 1, cancelId: 0, noLink: true
     });
     if (options.response !== 1) return null;
+    const interactive = !!options.checkboxChecked;
     const build = require('./src/static-export.js').build;
-    const input = { BrowserWindow: BrowserWindow, html: stripInjection(original), patches: patches, keepInsertIds: !!options.checkboxChecked, sourcePath: filePath };
-    let result = await build(input), runtimeKept = false, runtimePatches = [];
-    if (result.unresolved.length) {
+    const input = { BrowserWindow: BrowserWindow, html: stripInjection(original), patches: patches, keepInsertIds: interactive, sourcePath: filePath };
+    let result = await build(input), runtimeKept = interactive, runtimePatches = [];
+    if (interactive) {
+      // 可交互版本不询问是否保留运行时：交互补丁统一交给运行时在加载后应用。
+      runtimePatches = result.unresolved.map(function (entry) { return entry.patch; });
+    } else if (result.unresolved.length) {
       const detail = result.unresolved.map(function (entry, index) {
         return (index + 1) + '. ' + String(entry.patch.hint || entry.patch.selector || entry.patch.type || '修改').slice(0, 100) + '：' + String(entry.reason || '无法固化');
       }).join('\n');
@@ -892,7 +896,7 @@ ipcMain.handle('export-static', async (event, payload) => {
         runtimePatches = result.unresolved.map(function (entry) { return entry.patch; });
       }
     }
-    if (result.widgetCount && !runtimeKept) {
+    if (!interactive && result.widgetCount && !runtimeKept) {
       const widgetChoice = await dialog.showMessageBox(mainWindow, {
         type: 'question', title: '内置组件交互', message: '静态文件中的内置组件将保留初始外观，交互需要运行时。',
         buttons: ['仅保留外观', '保留运行时', '取消'], defaultId: 0, cancelId: 2, noLink: true
@@ -901,7 +905,7 @@ ipcMain.handle('export-static', async (event, payload) => {
       runtimeKept = widgetChoice.response === 1;
     }
     const destination = await dialog.showSaveDialog(mainWindow, {
-      title: '导出静态 HTML', defaultPath: path.join(path.dirname(filePath), path.basename(filePath, path.extname(filePath)) + '-静态.html'),
+      title: interactive ? '导出可交互 HTML' : '导出静态 HTML', defaultPath: path.join(path.dirname(filePath), path.basename(filePath, path.extname(filePath)) + (interactive ? '-可交互.html' : '-静态.html')),
       filters: [{ name: 'HTML 文件', extensions: ['html', 'htm'] }]
     });
     if (destination.canceled || !destination.filePath) return null;
@@ -914,7 +918,7 @@ ipcMain.handle('export-static', async (event, payload) => {
     if (documentRevision(fs.readFileSync(filePath, 'utf8')) !== revision) return { ok: false, externalModified: true, error: '导出期间原文件已发生变化，未写入导出文件。' };
     const output = runtimeKept ? compose(result.html, runtimePatches) : result.html;
     fs.writeFileSync(target, output, 'utf8');
-    return { ok: true, path: target, runtimeKept: runtimeKept, unresolved: result.unresolved.length,
+    return { ok: true, path: target, runtimeKept: runtimeKept, interactive: interactive, unresolved: result.unresolved.length,
       resourceWarning: path.resolve(path.dirname(filePath)).toLowerCase() !== path.resolve(path.dirname(target)).toLowerCase() };
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });

@@ -20,6 +20,9 @@
     <button id="btn-undo" type="button" title="撤销 Ctrl+Z"><span class="tool-symbol" aria-hidden="true" data-pe-icon="undo"></span>撤销</button>
     <button id="btn-redo" type="button" title="重做 Ctrl+Y"><span class="tool-symbol" aria-hidden="true" data-pe-icon="redo"></span>重做</button>
   </div>
+  <div class="toolbar-group view-actions" role="group" aria-label="编辑器外观">
+    <button id="btn-toggle-theme" type="button" title="切换到深色外观" aria-label="切换到深色外观"><span class="tool-symbol" aria-hidden="true" data-pe-icon="theme"></span><span data-theme-label>深色</span></button>
+  </div>
   <div class="toolbar-group preview-actions" role="group" aria-label="浏览器预览">
     <button id="btn-preview" type="button" title="用浏览器打开原型，测试真实页面交互（Ctrl+P）"><span class="tool-symbol" aria-hidden="true" data-pe-icon="external"></span>预览</button>
     <button id="btn-return-preview" type="button" hidden title="返回正在编辑的原型">返回原预览</button>
@@ -334,6 +337,11 @@
 <script src="ai-presets.js"></script>
 <script src="ai-settings-dialog.js"></script>
 <script src="ai-panel.js"></script>
+<script src="update-dialog.js"></script>
+<script src="update-controls.js"></script>
+<script src="modal.js"></script>
+<script src="save-summary.js"></script>
+<script src="theme-mode.js"></script>
 <script src="editor.js"></script>
 </body>
 </html>

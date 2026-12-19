@@ -5,14 +5,14 @@ const Module = require('module');
 const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'pe-export-'));
 const file = path.join(dir, 'original.html'), output = path.join(dir, 'export.html');
 const handlers = {}, calls = [];
-let unresolvedChoice = 0, outputPath = output, widgetChoice = 0, widgetMode = false;
+let unresolvedChoice = 0, outputPath = output, widgetChoice = 0, widgetMode = false, interactiveChoice = false;
 const electron = { app: { whenReady: () => new Promise(() => {}), on() {}, getPath: () => dir },
   BrowserWindow: class { static getAllWindows() { return []; } },
   ipcMain: { handle: (name, fn) => { handlers[name] = fn; } },
   dialog: {
     showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
     showSaveDialog: async () => ({ canceled: false, filePath: outputPath }),
-    showMessageBox: async (_window, options) => options.title === '静态导出选项' ? {response: 1, checkboxChecked: false} : options.title === '内置组件交互' ? {response: widgetChoice} : {response: unresolvedChoice}
+    showMessageBox: async (_window, options) => options.title === '静态导出选项' ? {response: 1, checkboxChecked: interactiveChoice} : options.title === '内置组件交互' ? {response: widgetChoice} : {response: unresolvedChoice}
   } };
 const build = async function (options) { calls.push(options); return { html: '<!doctype html><html><body>静态内容</body></html>', unresolved: widgetMode ? [] : [{ patch: {type:'text', selector:'#dynamic', value:'变更'}, reason:'目标不存在' }], widgetCount: widgetMode ? 1 : 0 };  };
 const load = Module._load;
@@ -30,6 +30,12 @@ require('../main');
   result = await handlers['export-static'](null, payload);
   assert(result && result.ok && fs.readFileSync(output,'utf8').includes('PROTO_EDITOR_PATCH_START'), '选择保留运行时时注入未固化补丁');
   assert(calls.some(call => call.keepInsertIds), '保留运行时也保留插入标识');
+  interactiveChoice = true;
+  result = await handlers['export-static'](null, payload);
+  const interactiveHtml = fs.readFileSync(output, 'utf8');
+  assert(result.ok && result.interactive && result.runtimeKept, '可交互版本应标记 interactive 并保留运行时');
+  assert(interactiveHtml.includes('PROTO_EDITOR_PATCH_START') && interactiveHtml.includes('__PE_WIDGET_RUNTIME_READY__'), '可交互版本注入未固化补丁和组件运行时');
+  interactiveChoice = false;
   widgetMode = true; widgetChoice = 1;
   result = await handlers['export-static'](null, payload);
   assert(result.ok && result.runtimeKept && fs.readFileSync(output, 'utf8').includes('__PE_WIDGET_RUNTIME_READY__'), '内置组件可选择保留运行时');

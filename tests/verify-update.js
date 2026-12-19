@@ -192,9 +192,11 @@ const update = require('../update-service');
   const html = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
   assert(html.includes('id="btn-check-update"'), '工具栏应包含版本号/检查更新入口');
   const editorSource = fs.readFileSync(path.join(root, 'src', 'editor.js'), 'utf8');
-  assert(editorSource.includes("'check-update': function () { checkForUpdate(); }"), '渲染层应处理检查更新动作');
-  assert(editorSource.includes('initVersionUi();'), '渲染层应初始化版本信息');
-  assert(editorSource.includes('发现新版本 v'), '渲染层应展示新版本提示');
+  const controlsSource = fs.readFileSync(path.join(root, 'src', 'update-controls.js'), 'utf8');
+  assert(editorSource.includes('PEUpdateControls'), '渲染层应接入更新控制模块');
+  assert(editorSource.includes("'check-update': function () { if (updateControls) updateControls.checkForUpdate(); }"), '渲染层应处理检查更新动作');
+  assert(editorSource.includes('if (updateControls) updateControls.init();'), '渲染层应初始化版本信息');
+  assert(controlsSource.includes("'发现新版本 v'"), '渲染层应展示新版本提示');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.strictEqual(pkg.version, '0.3.0', '版本号应已递增');

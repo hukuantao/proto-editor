@@ -9,7 +9,7 @@
   background: var(--surface, #fff);
   border: 1px solid var(--line, #dce4e9);
   border-radius: 9px;
-  box-shadow: 0 8px 24px #14252e30;
+  box-shadow: 0 8px 24px var(--context-shadow, #14252e30);
 }
 .pe-context-menu button {
   display: flex;
@@ -28,7 +28,7 @@
 .pe-context-menu button span { min-width: 0; }
 .pe-context-menu button:hover:not(:disabled),
 .pe-context-menu button:focus-visible { background: var(--accent-soft, #e1f3ef); color: var(--accent-dark, #055b50); }
-.pe-context-menu button[data-action=delete] { color: #9f2637; }
+.pe-context-menu button[data-action=delete] { color: var(--danger-ink, #9f2637); }
 .pe-context-menu button[data-action=delete] .pe-icon { opacity: 1; }
-.pe-context-menu button[data-action=delete]:is(:hover,:focus-visible) { background: #fff0f0; }
+.pe-context-menu button[data-action=delete]:is(:hover,:focus-visible) { background: var(--error-soft-bg, #fff0f0); }
 .pe-context-menu button:is([data-action=up],[data-action=copy-style],[data-action=delete]) { margin-top: 4px; border-top: 1px solid var(--line, #dce4e9); }

@@ -1379,9 +1379,18 @@
       lastX: e.clientX, lastY: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey, edgeDir: null,
       moved: false
     };
-    document.addEventListener('mousemove', onDragMove, true);
     document.addEventListener('mouseup', onDragEnd, true);
     if (historyObserver) historyMutations.push.apply(historyMutations, historyObserver.takeRecords());
+  }
+  // 把 document 级 mousemove 处理器合并到一次捕获监听中，减少大页面上的重复分发；
+  // 布局距离仍由 scheduleLayoutDistance 在 rAF 中节流渲染。
+  function onPointerMoveCapture(e) {
+    if (guideDrag) guideMouseMove(e);
+    scheduleLayoutDistance();
+    if (copyPress) onCopyPressMove(e);
+    onHoverMove(e);
+    if (placing && !interactMode && !panMode && !editing) showInsertionIndicator({ x: e.clientX, y: e.clientY }, e.target);
+    if (drag) onDragMove(e);
   }
   function onDragMove(e) {
     if (!drag) return;
@@ -1466,7 +1475,6 @@
     if (!drag) return;
     clearSnapGuides();
     stopEdgePan();
-    document.removeEventListener('mousemove', onDragMove, true);
     document.removeEventListener('mouseup', onDragEnd, true);
     var d = drag; drag = null;
     var sizeLabel = document.getElementById('pe-size-label');
@@ -1515,7 +1523,6 @@
     clearSnapGuides();
     stopEdgePan();
     e.stopPropagation();
-    document.removeEventListener('mousemove', onDragMove, true);
     document.removeEventListener('mouseup', onDragEnd, true);
     var d = drag; drag = null;
     var sizeLabel = document.getElementById('pe-size-label');
@@ -2891,8 +2898,7 @@
     window.addEventListener('mousedown', function (e) { var line = guideElement(e.target); if (line && !placing) beginGuideDrag(e, line); }, true);
     window.addEventListener('click', function (e) { if (!placing && guideElement(e.target)) stopGuideEvent(e); }, true);
     window.addEventListener('dblclick', function (e) { if (!placing && guideElement(e.target)) onDblClickCapture(e); }, true);
-    document.addEventListener('mousemove', guideMouseMove, true);
-    document.addEventListener('mousemove', scheduleLayoutDistance, true);
+    document.addEventListener('mousemove', onPointerMoveCapture, true);
     document.addEventListener('mouseup', clearLayoutDistance, true);
     document.addEventListener('mouseup', guideMouseUp, true);
     document.addEventListener('scroll', renderManualGuides, true);
@@ -2916,8 +2922,7 @@
       notifyPosition();
     });
     document.addEventListener('mousedown', onMouseDownCapture, true);
-    document.addEventListener('mousemove', onCopyPressMove, true);
-    document.addEventListener('mousemove', onHoverMove, true);
+
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Alt') { hoverAltState = true; if (hoveredElement) showHoverFeedback(hoveredElement, true); }
     }, true);
@@ -2931,9 +2936,7 @@
     document.addEventListener('dragover', onComponentDragOver, true);
     document.addEventListener('drop', onComponentDrop, true);
     document.addEventListener('dragleave', function (e) { if (componentDrag && !e.relatedTarget) hideInsertionIndicator(); }, true);
-    document.addEventListener('mousemove', function (e) {
-      if (placing && !interactMode && !panMode && !editing) showInsertionIndicator({ x: e.clientX, y: e.clientY }, e.target);
-    }, true);
+
     document.addEventListener('dblclick', onDblClickCapture, true);
     document.addEventListener('mouseover', onMouseOver, true);
     document.addEventListener('mouseout', onMouseOut, true);

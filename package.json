@@ -11,6 +11,7 @@
     "test:live": "node tests/run-all.js live",
     "verify:shortcuts": "node tests/verify-shortcuts.js",
     "verify:gestures": "node tests/verify-gestures.js",
+    "perf": "node scripts/perf-benchmark.js",
     "verify:recent-close": "node tests/verify-recent-close.js"
   },
   "build": {

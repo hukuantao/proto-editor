@@ -13,6 +13,36 @@
   }
   var feedback = window.PEFeedback ? window.PEFeedback.create({ document: document }) : null;
   var panels = window.PEPanelControls ? window.PEPanelControls.init({ document: document }) : null;
+  var modal = window.PEModal ? window.PEModal.create({ document: document }) : null;
+  var themeMode = window.PEThemeMode ? window.PEThemeMode.create({ document: document, button: $('btn-toggle-theme') }) : null;
+  if (themeMode) themeMode.init();
+
+  // 保存前展示修改摘要；用户可勾选不再提示，此时直接写入。
+  var SAVE_SUMMARY_KEY = 'proto-editor-save-summary-skip-v1';
+  function saveSummaryEnabled() {
+    try { return window.localStorage.getItem(SAVE_SUMMARY_KEY) !== 'skip'; } catch (e) { return true; }
+  }
+  async function confirmSaveSummary(snapshot, title) {
+    if (!modal || !window.PESaveSummary || !saveSummaryEnabled()) return true;
+    var summary = window.PESaveSummary.summarize(snapshot);
+    if (!summary.total) return true;
+    var detail = summary.groups.map(function (group) { return group.label + ' ' + group.count; }).join(' · ');
+    var result = await modal.open({
+      title: title || '保存修改',
+      message: '即将把 ' + summary.total + ' 处修改写入原型文件。',
+      detail: detail,
+      items: window.PESaveSummary.lines(snapshot, 6),
+      checkbox: { label: '以后保存时不再显示修改摘要', checked: false },
+      buttons: [
+        { id: 'cancel', text: '取消', cancel: true },
+        { id: 'save', text: '保存并覆盖', variant: 'primary' }
+      ],
+      defaultId: 'save'
+    });
+    if (!result || result.id !== 'save') { setStatus('已取消保存'); return false; }
+    if (result.checked) { try { window.localStorage.setItem(SAVE_SUMMARY_KEY, 'skip'); } catch (e) { /* 存储不可用时仅本次不再提示。 */ } }
+    return true;
+  }
 
   var state = {
     path: null,
@@ -1809,6 +1839,7 @@
       var snapshot = JSON.parse(JSON.stringify(state.patches));
       var sourcePath = state.path, sourceRevision = state.revision;
       if (!await confirmPatchTargets(snapshot, sourcePath, sourceRevision)) return false;
+      if (!await confirmSaveSummary(snapshot, '保存修改')) return false;
       // 压缩仅作用于磁盘快照，编辑会话与撤销历史继续使用原始补丁。
       var persisted = window.PEPatchCompression ? window.PEPatchCompression.compress(snapshot, document) : snapshot;
       var r = await api.saveFile({ path: sourcePath, patches: persisted, clean: state.clean, revision: sourceRevision });
@@ -1852,7 +1883,7 @@
       // 否则用户点保存只能看到一条错误，改动无从落地。
       if (r && r.needSaveAs) {
         setStatus('原文件不可写，请另存为新文件…');
-        return await doSaveAs();
+        return await doSaveAs(true);
       }
       setResult('保存失败：' + ((r && r.error) || '未知错误'), true);
       return false;
@@ -1861,7 +1892,7 @@
       return false;
     }
   }
-  async function doSaveAs() {
+  async function doSaveAs(skipSummary) {
     if (!(await aiGuard('另存为'))) return false;
     if (!state.path) { setStatus('请先打开一个原型文件'); return false; }
     setStatus('请选择另存位置…');
@@ -1870,6 +1901,7 @@
       var snapshot = JSON.parse(JSON.stringify(state.patches));
       var sourcePath = state.path, sourceRevision = state.revision;
       if (!await confirmPatchTargets(snapshot, sourcePath, sourceRevision)) return false;
+      if (skipSummary !== true && !await confirmSaveSummary(snapshot, '另存为')) return false;
       var persisted = window.PEPatchCompression ? window.PEPatchCompression.compress(snapshot, document) : snapshot;
       var sa = await api.saveFileAs({ path: sourcePath, patches: persisted, clean: state.clean, revision: sourceRevision });
       if (state.path !== sourcePath || state.revision !== sourceRevision) return false;
@@ -1909,7 +1941,7 @@
       var result = await api.exportStatic({ path: sourcePath, revision: sourceRevision, patches: snapshot });
       if (!result) { setStatus('已取消导出'); return; }
       if (!result.ok) { setResult('导出失败：' + (result.error || '未知错误'), true); return; }
-      var note = result.runtimeKept ? '（已保留编辑器运行时）' : result.unresolved ? '（已跳过 ' + result.unresolved + ' 条无法固化的修改）' : '';
+      var note = result.runtimeKept ? (result.interactive ? '（可交互版本，已保留运行时）' : '（已保留编辑器运行时）') : result.unresolved ? '（已跳过 ' + result.unresolved + ' 条无法固化的修改）' : '';
       if (result.resourceWarning) note += '（导出目录不同，相对资源路径可能需要调整）';
       setResult('已导出：' + result.path + note, false);
     } catch (e) { setResult('导出失败：' + ((e && e.message) || e), true); }
@@ -2305,7 +2337,7 @@
     'ai-quick': function () { if (aiPanel) aiPanel.openQuick(); else setStatus('AI 助手暂不可用'); },
     'ai-create': function () { if (aiPanel) aiPanel.openCreate(); else setStatus('AI 助手暂不可用'); },
     'ai-settings': function () { openAiSettings(); },
-    'check-update': function () { checkForUpdate(); },
+    'check-update': function () { if (updateControls) updateControls.checkForUpdate(); },
     'cancel-place': function () { send({ cmd: 'escape' }); },
     'delete': function () { send({ cmd: 'delete' }); },
     help: function () {
@@ -2366,7 +2398,10 @@
     aiSettingsDialog = window.PEAiSettingsDialog.create({
       document: document, mask: $('ai-settings-mask'), api: api.ai, presets: window.PEAiPresets, targets: window.PEAiTargets,
       host: {
-        confirm: function (message) { return window.confirm(message); },
+        confirm: function (message) {
+          if (modal) return modal.confirm(message, { title: '确认操作' });
+          return Promise.resolve(window.confirm(message));
+        },
         status: setStatus,
         // 服务商、默认模型或超时变更后刷新 AI 页签的模型下拉。
         changed: function () { if (aiPanel) aiPanel.refresh(); }
@@ -2374,136 +2409,10 @@
     });
   }
 
-  // ---------- 版本与自动更新 ----------
-  var appVersion = '';
-  var updateState = { latest: '', hasUpdate: false, checking: false, downloading: false };
-
-  function notifyUpdate(message, isError) {
-    if (feedback) feedback.toast(message, { error: !!isError });
-    else setStatus(message);
-  }
-
-  function renderVersionUi() {
-    var chip = $('btn-check-update');
-    if (!chip) return;
-    chip.disabled = updateState.downloading;
-    if (updateState.downloading) {
-      chip.classList.remove('has-update');
-      chip.textContent = '正在下载更新…';
-      chip.title = '正在下载新版本安装包';
-      return;
-    }
-    if (updateState.hasUpdate && updateState.latest) {
-      chip.classList.add('has-update');
-      chip.textContent = '发现新版本 v' + updateState.latest;
-      chip.title = '点击下载并安装新版本';
-      return;
-    }
-    chip.classList.remove('has-update');
-    chip.textContent = appVersion ? 'v' + appVersion : '';
-    chip.title = '当前版本，点击检查更新';
-  }
-
-  function installUpdate() {
-    if (updateState.downloading || updateState.checking) return;
-    if (!api.downloadUpdate) { notifyUpdate('当前环境不支持下载更新', true); return; }
-    updateState.downloading = true;
-    renderVersionUi();
-    setStatus('正在下载新版本…');
-    api.downloadUpdate().then(function (result) {
-      updateState.downloading = false;
-      if (result && result.ok) {
-        updateState.hasUpdate = false;
-        updateState.latest = '';
-        renderVersionUi();
-        notifyUpdate('新版本安装包已下载：' + result.path + (result.launched ? '，已启动安装程序' : '，请手动运行安装程序'));
-        setStatus('更新安装包已就绪');
-      } else {
-        renderVersionUi();
-        notifyUpdate('更新下载失败：' + ((result && result.error) || '未知错误'), true);
-        setStatus('更新下载失败');
-      }
-    }).catch(function (e) {
-      updateState.downloading = false;
-      renderVersionUi();
-      notifyUpdate('更新下载失败：' + ((e && e.message) || e), true);
-      setStatus('更新下载失败');
-    });
-  }
-
-  function checkForUpdate() {
-    if (updateState.checking || updateState.downloading) return;
-    if (!api.checkUpdate) { notifyUpdate('当前环境不支持检查更新', true); return; }
-    updateState.checking = true;
-    setStatus('正在检查更新…');
-    api.checkUpdate().then(function (result) {
-      updateState.checking = false;
-      if (!result || !result.ok) {
-        notifyUpdate('检查更新失败：' + ((result && result.error) || '网络不可用'), true);
-        setStatus('检查更新失败');
-        return;
-      }
-      if (!result.hasUpdate) {
-        updateState.hasUpdate = false;
-        updateState.latest = '';
-        renderVersionUi();
-        notifyUpdate('当前已是最新版本 v' + result.current);
-        setStatus('当前已是最新版本');
-        return;
-      }
-      updateState.latest = result.latest;
-      updateState.hasUpdate = true;
-      renderVersionUi();
-      var message = '发现新版本 v' + result.latest + '（当前 v' + result.current + '）。';
-      if (result.notes) message += '\n\n' + String(result.notes).slice(0, 300);
-      message += '\n\n是否立即下载并安装？';
-      if (!window.confirm(message)) { setStatus('发现新版本 v' + result.latest); return; }
-      if (result.canInstall) { installUpdate(); return; }
-      if (api.openUpdatePage) {
-        api.openUpdatePage().then(function (opened) {
-          if (opened && opened.ok) notifyUpdate('已在浏览器打开下载页面');
-          else notifyUpdate('无法打开下载页面：' + ((opened && opened.error) || '未知错误'), true);
-        });
-      } else {
-        notifyUpdate('请前往发布页下载：' + result.url, true);
-      }
-    }).catch(function (e) {
-      updateState.checking = false;
-      notifyUpdate('检查更新失败：' + ((e && e.message) || e), true);
-      setStatus('检查更新失败');
-    });
-  }
-
-  function initVersionUi() {
-    var chip = $('btn-check-update');
-    if (chip) chip.addEventListener('click', function () {
-      if (updateState.downloading) return;
-      if (updateState.hasUpdate) installUpdate(); else checkForUpdate();
-    });
-    if (api.getAppInfo) {
-      api.getAppInfo().then(function (info) {
-        if (!info || !info.version) return;
-        appVersion = info.version;
-        document.title = '原型可视化编辑器 v' + appVersion;
-        renderVersionUi();
-      }).catch(function () {});
-    }
-    if (api.onUpdateAvailable) api.onUpdateAvailable(function (info) {
-      if (!info || !info.hasUpdate) return;
-      updateState.latest = info.latest;
-      updateState.hasUpdate = true;
-      renderVersionUi();
-      notifyUpdate('发现新版本 v' + info.latest + '，点击左上角版本号即可下载更新');
-    });
-    if (api.onUpdateProgress) api.onUpdateProgress(function (progress) {
-      if (!progress || !updateState.downloading || progress.done) return;
-      var text = progress.total ? ' ' + Math.min(100, Math.round(progress.received / progress.total * 100)) + '%' : '';
-      setStatus('正在下载新版本…' + text);
-      var chip = $('btn-check-update');
-      if (chip) chip.textContent = '正在下载更新' + text;
-    });
-    renderVersionUi();
-  }
+  // ---------- 版本与自动更新（逻辑位于 update-controls.js） ----------
+  var updateControls = window.PEUpdateControls ? window.PEUpdateControls.create({
+    document: document, api: api, feedback: feedback, modal: modal, setStatus: setStatus
+  }) : null;
 
   $('btn-new').addEventListener('click', function () { runAction('new'); });
   $('btn-new-canvas').addEventListener('click', function () { runAction('new'); });
@@ -2517,6 +2426,6 @@
   window.addEventListener('beforeunload', function () { api.cleanupPreview(); });
   refreshCounts();
   refreshShortcutUi();
-  initVersionUi();
+  if (updateControls) updateControls.init();
   loadShortcutsAtStartup();
 })();
