@@ -39,7 +39,7 @@ function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { ret
   let run = await s.handlers['ai-run']('trusted', { target: { type: 'cli', id: 'claude' }, mode: 'edit', prompt: 'FAKE_MODE:env 改成圆角' });
   assert.ok(run.ok && /^[a-f0-9]{16}$/.test(run.requestId));
   let done = await waitTerminal(s.events, run.requestId);
-  assert.strictEqual(done.type, 'result');
+  assert.strictEqual(done.type, 'result', '首次运行应返回结果，实际：' + (done.message || ''));
   assert.strictEqual(done.data.env.runAsNode, null);
   assert.strictEqual(path.basename(done.data.env.cwd), run.requestId);
   assert.match(done.data.env.prompt, /改成圆角/, '提示词经 stdin 传入');
