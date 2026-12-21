@@ -199,7 +199,7 @@ const update = require('../update-service');
   assert(controlsSource.includes("'发现新版本 v'"), '渲染层应展示新版本提示');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.strictEqual(pkg.version, '0.3.0', '版本号应已递增');
+  assert.strictEqual(pkg.version, '0.4.0', '版本号应已递增');
   assert(pkg.build.files.includes('update-service.js'), '打包文件应包含 update-service.js');
 
   fs.rmSync(dir, { recursive: true, force: true });
